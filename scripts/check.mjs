@@ -109,6 +109,8 @@ async function runHostChecks () {
     candidates: [],
     records: [],
     events: {},
+    rawEvents: {},
+    eventQueries: new Map(),
     starts: {},
     titles: {},
     updatedAt: {},
@@ -193,6 +195,7 @@ async function runHostChecks () {
           offset = JSON.parse(Buffer.from(request.cursor, 'base64url').toString('utf8')).offset
         }
         const items = state.ignoreEventLimit ? all : all.slice(offset, offset + limit)
+        for (const item of items) state.eventQueries.set(item, request.query)
         const nextOffset = offset + items.length
         const candidate = state.candidates.find((item) => item.header.id === request.sessionId)
         const record = state.records.find((item) => item.header.id === request.sessionId)
@@ -232,10 +235,17 @@ async function runHostChecks () {
           }
         })
       },
-      async listEvents (sessionId) {
-        return (state.starts[sessionId] ?? []).map((entry) => typeof entry === 'number'
+      async readSession (sessionId) {
+        const starts = (state.starts[sessionId] ?? []).map((entry) => typeof entry === 'number'
           ? { seq: entry, type: 'turn/start' }
           : { seq: entry.seq, type: 'turn/start', data: { turn: entry.turn } })
+        const messages = state.rawEvents[sessionId] ?? (state.events[sessionId] ?? []).map(item => {
+          // Existing paging fixtures supply preselected hits, independent of the query.
+          const content = [{ type: 'text', text: `${state.eventQueries.get(item) ?? ''} ${item.snippet}` }]
+          const data = item.type === 'user/message' ? { content } : { message: { content } }
+          return { ...item, data }
+        })
+        return { events: [...starts, ...messages].sort((left, right) => left.seq - right.seq) }
       },
       async listSessions () {
         state.calls.lists += 1
@@ -971,6 +981,30 @@ async function runHostChecks () {
   const refreshedTurns = await call('/search-jump/api/search?q=alpha&pageSize=100')
   check(refreshedTurns.json?.hits?.find(hit => hit.sessionId === 'f-c' && hit.eventSeq === 10)?.turn === 69,
     '重复查询仍读取当前轮次边界，并使用记录中的真实轮次号')
+  setFlatScenario()
+
+  // DSH indexes text and tool-call arguments under the same assistant event.
+  setFlatScenario(1)
+  state.candidates = [makeCandidate('f-a', 'C:/a')]
+  state.records = [makeRecord('f-a', 'C:/a', 30)]
+  const toolBlock = { type: 'tool-call', name: 'shell', arguments: 'alpha private-argument' }
+  const assistantEvent = (seq, content) => ({ seq, type: 'assistant/message', data: { message: { content } } })
+  state.events['f-a'] = [1, 2, 3, 4].map(seq => makeEvent(seq, 'assistant/message', 'alpha private-argument'))
+  state.rawEvents['f-a'] = [
+    assistantEvent(1, [toolBlock]),
+    assistantEvent(2, [{ type: 'reasoning', text: 'alpha' }, toolBlock]),
+    assistantEvent(3, [{ type: 'text', text: 'alpha in the answer' }, toolBlock]),
+    assistantEvent(4, [{ type: 'text', text: 'Another alpha answer' }]),
+  ]
+  for (const params of ['view=flat', 'view=grouped', 'sort=relevance&perSession=2']) {
+    const dialog = await call('/search-jump/api/search?q=alpha&scope=dialog&' + params)
+    const seqs = dialog.json?.hits?.map(hit => hit.eventSeq).sort().join(',')
+    check(seqs === '3,4', '正文复核过滤工具参数并补齐后续命中 ' + params)
+    check(dialog.json?.hits?.every(hit => !hit.snippet.includes('private-argument')), '摘录只取正文 ' + params)
+  }
+  const all = await call('/search-jump/api/search?q=alpha&scope=all&view=grouped')
+  check(all.json?.hits?.length === 4, '同一会话切到全部模式仍可搜索工具参数')
+  delete state.rawEvents['f-a']
   setFlatScenario()
 
   // —— 分页切片：30 条分 3 页，不重不漏 ——
