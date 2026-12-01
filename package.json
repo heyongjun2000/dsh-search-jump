@@ -1,6 +1,6 @@
 {
   "name": "dsh-search-jump",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "DSH 跨会话全文搜索 + 点击结果跳到该会话对应轮次（零构建客户端插件）",
   "type": "module",
   "license": "MIT",
@@ -46,9 +46,22 @@
     "dsh",
     "dsh-plugin",
     "deepseek-harness",
+    "deepseek",
     "search",
-    "session"
+    "full-text-search",
+    "session",
+    "jump",
+    "navigation"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/heyongjun2000/dsh-search-jump.git"
+  },
+  "homepage": "https://github.com/heyongjun2000/dsh-search-jump#readme",
+  "bugs": {
+    "url": "https://github.com/heyongjun2000/dsh-search-jump/issues"
+  },
+  "author": "heyongjun2000",
   "scripts": {
     "check": "node scripts/check.mjs",
     "prepack-check": "node scripts/prepack-check.mjs"

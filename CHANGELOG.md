@@ -4,6 +4,27 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-01
+
+### Added
+
+- 默认 `sort=time` 时间序检索：按会话 `updatedAt` 倒序，游标分页返回 `nextCursor` / `hasMore`。
+- 客户端结果列表无限滚动：`IntersectionObserver` + sentinel，支持加载中、没有更多、失败重试、空页自动续拉（最多 3 次）。
+- 新增 `pageSize`（默认 8，1–20）、`cursor`、`sort`（`time` / `relevance`）参数。
+- 同 `sessionId` 的新页分组会合并命中、去重，不重复组头。
+- 切换 scope / 关键词 / 清空时取消在途请求并重置列表（`AbortController`）。
+
+### Changed
+
+- `perSession` 默认值从 3 提升到 5（上限仍 10）。
+- `health` 版本升到 0.3.0，并暴露 `defaultSort`、`defaultPageSize`、`defaultScanLimit`。
+- 时间序按会话 `sessionListMetadata.lastPromptAt`（live 优先、冷会话读 projection cache）排序，缺失时退回 `header.createdAt`。
+
+### Compatibility
+
+- `sort=relevance` 保留 v0.2 行为：`searchSessions` 候选顺序、`groups`/`hits`、无游标分页。
+- 顶层 `hits` 字段保留；旧客户端可忽略新增分页字段。
+
 ## [0.2.0] - 2026-12-01
 
 ### Added

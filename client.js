@@ -11,7 +11,9 @@ window.__ModuleLoader__.load({
     const PLUGIN_ID = 'dsh-search-jump'
     const API_SEARCH = '/search-jump/api/search'
     const SEARCH_LIMIT = 30
-    const PER_SESSION = 3
+    const PER_SESSION = 5
+    const PAGE_SIZE = 8
+    const SORT_MODE = 'time'
     const DEBOUNCE_MS = 250
     const JUMP_TIMEOUT_MS = 15000
     const JUMP_FIRST_INTERVAL_MS = 300
@@ -73,6 +75,12 @@ window.__ModuleLoader__.load({
       '.dsj-snippet{margin-top:6px;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary,inherit);word-break:break-word}',
       '.dsj-mark{background:color-mix(in srgb,#f2c94c 40%,transparent);color:inherit;border-radius:3px;padding:0 1px}',
       '.dsj-empty{margin:28px 0 0;text-align:center;font-size:13px;line-height:20px;color:var(--dsw-alias-label-tertiary,#888)}',
+      '.dsj-sentinel{display:flex;align-items:center;justify-content:center;gap:10px;min-height:38px;margin-top:12px;padding:6px 0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#888)}',
+      '.dsj-sentinel-btn{flex:none;height:28px;padding:0 12px;border-radius:8px;border:1px solid color-mix(in srgb,var(--dsw-alias-label-tertiary,#888) 28%,transparent);background:transparent;color:inherit;font:inherit;font-size:12px;cursor:pointer}',
+      '.dsj-sentinel-btn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12))}',
+      '.dsj-loading{display:inline-flex;align-items:center;gap:8px}',
+      '.dsj-spinner{width:12px;height:12px;border-radius:50%;border:2px solid color-mix(in srgb,var(--dsw-alias-label-tertiary,#888) 35%,transparent);border-top-color:var(--dsw-alias-brand-primary,#4d6bfe);animation:dsj-spin .8s linear infinite}',
+      '@keyframes dsj-spin{to{transform:rotate(360deg)}}',
       '.dsj-jump-flash{animation:dsj-jump-flash 2s ease-out;outline:2px solid var(--dsw-alias-brand-primary,#4d6bfe);outline-offset:2px;border-radius:10px}',
       '@keyframes dsj-jump-flash{0%{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 22%,transparent)}60%{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 10%,transparent)}100%{background:transparent}}',
     ].join('\n')
@@ -297,98 +305,322 @@ window.__ModuleLoader__.load({
       return '没有找到含「' + query + '」的对话。'
     }
 
-    /** 主面板：输入 + 防抖搜索 + 分组结果列表。 */
+    /** 合并新一页分组：同 sessionId 复用组头，命中去重并按时间升序。 */
+    function mergeGroups (existing, incoming) {
+      const out = (Array.isArray(existing) ? existing : []).map(function (group) {
+        return {
+          ...group,
+          hits: Array.isArray(group.hits) ? group.hits.slice() : [],
+        }
+      })
+      const index = new Map()
+      out.forEach(function (group, at) { index.set(group.sessionId, at) })
+
+      for (const group of Array.isArray(incoming) ? incoming : []) {
+        if (group === null || typeof group !== 'object') continue
+        const at = index.get(group.sessionId)
+        if (at === undefined) {
+          index.set(group.sessionId, out.length)
+          out.push({
+            ...group,
+            hits: Array.isArray(group.hits) ? group.hits.slice() : [],
+          })
+          continue
+        }
+        const target = out[at]
+        const seen = new Set(target.hits.map(function (hit) {
+          return String(hit.eventSeq) + ':' + String(hit.role)
+        }))
+        for (const hit of Array.isArray(group.hits) ? group.hits : []) {
+          const key = String(hit.eventSeq) + ':' + String(hit.role)
+          if (seen.has(key)) continue
+          seen.add(key)
+          target.hits.push(hit)
+        }
+        target.hits.sort(function (left, right) {
+          return (left.time || 0) - (right.time || 0) ||
+            (left.eventSeq || 0) - (right.eventSeq || 0)
+        })
+        if (!target.title && group.title) target.title = group.title
+      }
+      return out
+    }
+
+    /** 连续空页自动续拉策略：最多连续 3 次，之后暂停等用户手动继续。 */
+    function autoContinuePlan (emptyStreak, hasMore, pageHasGroups) {
+      if (pageHasGroups) return { emptyStreak: 0, autoContinue: false, paused: false }
+      if (hasMore !== true) return { emptyStreak: 0, autoContinue: false, paused: false }
+      const next = (Number.isFinite(emptyStreak) ? emptyStreak : 0) + 1
+      return {
+        emptyStreak: next,
+        autoContinue: next < 3,
+        paused: next >= 3,
+      }
+    }
+
+    /** 可取消请求：新请求会 abort 上一个，组件卸载/改查询时统一 abort。 */
+    function createRequestTracker () {
+      let current = null
+      return {
+        begin: function () {
+          if (current !== null) {
+            try { current.abort() } catch (error) { /* 忽略 */ }
+          }
+          current = typeof AbortController === 'function' ? new AbortController() : null
+          return current
+        },
+        finish: function (controller) {
+          if (current === controller) current = null
+        },
+        abort: function () {
+          if (current !== null) {
+            try { current.abort() } catch (error) { /* 忽略 */ }
+            current = null
+          }
+        },
+      }
+    }
+
+    function isAbortError (failure) {
+      return failure?.name === 'AbortError' || failure?.code === 'ABORT_ERR'
+    }
+
+    /** 发一页请求；失败抛出带 code 的 Error。 */
+    async function requestPage (options) {
+      const params = new URLSearchParams()
+      params.set('q', options.text)
+      params.set('scope', options.scope)
+      params.set('sort', SORT_MODE)
+      params.set('perSession', String(PER_SESSION))
+      params.set('pageSize', String(PAGE_SIZE))
+      params.set('limit', String(SEARCH_LIMIT))
+      if (typeof options.cursor === 'string' && options.cursor !== '') {
+        params.set('cursor', options.cursor)
+      }
+      const response = await fetch(API_SEARCH + '?' + params.toString(), {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { accept: 'application/json' },
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+      })
+      const body = await response.json().catch(function () { return null })
+      if (!response.ok) {
+        const failure = new Error(body?.error?.message ?? ('HTTP ' + response.status))
+        failure.code = body?.error?.code
+        throw failure
+      }
+      if (body === null || body.ok !== true) {
+        const failure = new Error(body?.error?.message ?? '搜索失败')
+        failure.code = body?.error?.code
+        throw failure
+      }
+      return body
+    }
+
+    /** 主面板：输入 + 防抖首搜 + 分组无限滚动。 */
     function SearchPage (props) {
       const [query, setQuery] = React.useState('')
       const [scope, setScope] = React.useState('dialog')
-      const [hits, setHits] = React.useState([])
       const [groups, setGroups] = React.useState([])
       const [status, setStatus] = React.useState('idle')
       const [error, setError] = React.useState('')
+      const [hasMore, setHasMore] = React.useState(false)
+      const [loadingMore, setLoadingMore] = React.useState(false)
+      const [loadMoreError, setLoadMoreError] = React.useState('')
+      const [autoPaused, setAutoPaused] = React.useState(false)
       const jumpState = useJumpState()
+
+      const pageRef = React.useRef(null)
+      const sentinelRef = React.useRef(null)
       const inputRef = React.useRef(null)
       const timerRef = React.useRef(null)
       const seqRef = React.useRef(0)
+      const trackerRef = React.useRef(null)
+      if (trackerRef.current === null) trackerRef.current = createRequestTracker()
+      const queryRef = React.useRef('')
+      const scopeRef = React.useRef('dialog')
+      const cursorRef = React.useRef(null)
+      const hasMoreRef = React.useRef(false)
+      const loadingRef = React.useRef(false)
+      const autoEmptyRef = React.useRef(0)
+      const loadMoreRef = React.useRef(null)
+
+      queryRef.current = query.trim()
+      scopeRef.current = scope
 
       React.useEffect(function () {
         try { inputRef.current?.focus?.() } catch (error) { /* 忽略 */ }
+        return function () {
+          try { trackerRef.current.abort() } catch (error) { /* 忽略 */ }
+          seqRef.current += 1
+        }
       }, [])
 
-      /** 真正发请求；seq 用来丢弃过期响应。 */
-      const runSearch = React.useCallback(function (raw, activeScope) {
-        const text = String(raw ?? '').trim()
-        const scopeValue = SCOPE_OPTIONS.some((option) => option.value === activeScope)
-          ? activeScope
-          : 'dialog'
+      /** 加载下一页：自动续拉最多 3 个空页；manual=true 时重置空页计数。 */
+      const loadMore = React.useCallback(async function (manual) {
+        if (loadingRef.current || hasMoreRef.current !== true || cursorRef.current === null) return
+        const seq = seqRef.current
+        loadingRef.current = true
+        setLoadingMore(true)
+        setLoadMoreError('')
+
+        let cursor = cursorRef.current
+        let emptyStreak = manual === true ? 0 : autoEmptyRef.current
+        if (manual === true) {
+          autoEmptyRef.current = 0
+          setAutoPaused(false)
+        }
+        let appended = false
+
+        try {
+          for (let attempt = 0; attempt < 4; attempt += 1) {
+            if (seq !== seqRef.current) return
+            if (cursor === null || cursor === undefined) {
+              hasMoreRef.current = false
+              setHasMore(false)
+              break
+            }
+            const controller = trackerRef.current.begin()
+            let body
+            try {
+              body = await requestPage({
+                text: queryRef.current,
+                scope: scopeRef.current,
+                cursor,
+                signal: controller === null ? undefined : controller.signal,
+              })
+            } finally {
+              trackerRef.current.finish(controller)
+            }
+            if (seq !== seqRef.current || body === null) return
+
+            if (body.cursorReset === true) {
+              const incoming = groupsFromResponse(body)
+              setGroups(incoming)
+              cursor = body.nextCursor ?? null
+              cursorRef.current = cursor
+              const more = body.hasMore === true
+              hasMoreRef.current = more
+              setHasMore(more)
+              emptyStreak = 0
+              autoEmptyRef.current = 0
+              appended = incoming.length > 0
+              if (more && incoming.length === 0) setAutoPaused(true)
+              break
+            }
+
+            const incoming = groupsFromResponse(body)
+            if (incoming.length > 0) {
+              setGroups(function (previous) { return mergeGroups(previous, incoming) })
+              appended = true
+            }
+            cursor = body.nextCursor ?? null
+            cursorRef.current = cursor
+            const more = body.hasMore === true
+            hasMoreRef.current = more
+            setHasMore(more)
+
+            const plan = autoContinuePlan(emptyStreak, more, incoming.length > 0)
+            emptyStreak = plan.emptyStreak
+            autoEmptyRef.current = emptyStreak
+            if (plan.paused) setAutoPaused(true)
+            if (incoming.length > 0 || plan.autoContinue !== true) break
+          }
+          if (appended) setAutoPaused(false)
+        } catch (failure) {
+          if (seq === seqRef.current && isAbortError(failure) !== true) {
+            setLoadMoreError(failure instanceof Error ? failure.message : String(failure))
+          }
+        } finally {
+          if (seq === seqRef.current) {
+            loadingRef.current = false
+            setLoadingMore(false)
+          }
+        }
+      }, [])
+      loadMoreRef.current = loadMore
+
+      /** 首屏/换词/换范围：取消在途请求，重置列表后拉第一页。 */
+      const loadFirstPage = React.useCallback(async function (text, activeScope) {
         const seq = seqRef.current + 1
         seqRef.current = seq
+        trackerRef.current.abort()
+        queryRef.current = text
+        scopeRef.current = activeScope
+        cursorRef.current = null
+        hasMoreRef.current = false
+        loadingRef.current = false
+        autoEmptyRef.current = 0
+        setGroups([])
+        setHasMore(false)
+        setLoadingMore(false)
+        setLoadMoreError('')
+        setAutoPaused(false)
         if (text === '') {
-          setHits([])
-          setGroups([])
           setStatus('idle')
           setError('')
           return
         }
+
         setStatus('searching')
         setError('')
-        const url = API_SEARCH +
-          '?q=' + encodeURIComponent(text) +
-          '&limit=' + SEARCH_LIMIT +
-          '&perSession=' + PER_SESSION +
-          '&scope=' + encodeURIComponent(scopeValue)
-        let request
+        const controller = trackerRef.current.begin()
         try {
-          request = fetch(url, {
-            method: 'GET',
-            credentials: 'same-origin',
-            headers: { accept: 'application/json' },
+          const body = await requestPage({
+            text,
+            scope: activeScope,
+            cursor: null,
+            signal: controller === null ? undefined : controller.signal,
           })
+          if (seq !== seqRef.current || body === null) return
+          const incoming = groupsFromResponse(body)
+          setGroups(incoming)
+          cursorRef.current = body.nextCursor ?? null
+          const more = body.hasMore === true
+          hasMoreRef.current = more
+          setHasMore(more)
+          setStatus('done')
+          if (body.cursorReset === true) {
+            setAutoPaused(false)
+          }
+          if (incoming.length === 0 && more) void loadMoreRef.current?.(false)
         } catch (failure) {
-          setStatus('error')
-          setError(failure instanceof Error ? failure.message : String(failure))
-          return
+          if (seq === seqRef.current && isAbortError(failure) !== true) {
+            setStatus('error')
+            setError(failure instanceof Error ? failure.message : String(failure))
+          }
+        } finally {
+          trackerRef.current.finish(controller)
         }
-        request.then(function (response) {
-          return response.json().catch(function () { return null }).then(function (body) {
-            if (seq !== seqRef.current) return
-            if (!response.ok) {
-              throw new Error(body?.error?.message ?? ('HTTP ' + response.status))
-            }
-            if (body === null || body.ok !== true) {
-              throw new Error(body?.error?.message ?? '搜索失败')
-            }
-            const list = Array.isArray(body.hits) ? body.hits : []
-            setHits(list)
-            setGroups(groupsFromResponse(body))
-            setStatus('done')
-          })
-        }).catch(function (failure) {
-          if (seq !== seqRef.current) return
-          setHits([])
-          setGroups([])
-          setStatus('error')
-          setError(failure instanceof Error ? failure.message : String(failure))
-        })
       }, [])
 
-      // 250ms 防抖；query/scope 一变化就先作废旧请求。
+      // 250ms 防抖；query/scope 变化立即取消旧请求并清空列表。
       React.useEffect(function () {
-        if (timerRef.current !== null) {
-          clearTimeout(timerRef.current)
-          timerRef.current = null
-        }
-        const text = query.trim()
+        trackerRef.current.abort()
         seqRef.current += 1
+        queryRef.current = query.trim()
+        scopeRef.current = scope
+        cursorRef.current = null
+        hasMoreRef.current = false
+        loadingRef.current = false
+        autoEmptyRef.current = 0
+        setGroups([])
+        setHasMore(false)
+        setLoadingMore(false)
+        setLoadMoreError('')
+        setAutoPaused(false)
+
+        const text = query.trim()
         if (text === '') {
-          setHits([])
-          setGroups([])
           setStatus('idle')
           setError('')
           return function () {}
         }
+        setStatus('searching')
+        setError('')
         timerRef.current = setTimeout(function () {
           timerRef.current = null
-          runSearch(text, scope)
+          void loadFirstPage(text, scope)
         }, DEBOUNCE_MS)
         return function () {
           if (timerRef.current !== null) {
@@ -396,9 +628,27 @@ window.__ModuleLoader__.load({
             timerRef.current = null
           }
         }
-      }, [query, scope, runSearch])
+      }, [query, scope, loadFirstPage])
 
-      /** 回车立即搜索；Esc 关闭面板。输入法组合中的回车不触发搜索。 */
+      // 结果底部 sentinel：进入视野就加载下一页。
+      React.useEffect(function () {
+        if (typeof IntersectionObserver !== 'function') return
+        const root = pageRef.current
+        const target = sentinelRef.current
+        if (root === null || target === null) return
+        if (status !== 'done' || hasMore !== true || loadingMore || autoPaused || loadMoreError !== '') return
+        const observer = new IntersectionObserver(function (entries) {
+          for (const entry of entries) {
+            if (entry.isIntersecting) {
+              void loadMoreRef.current?.(false)
+              break
+            }
+          }
+        }, { root, rootMargin: '160px' })
+        observer.observe(target)
+        return function () { observer.disconnect() }
+      }, [status, hasMore, loadingMore, autoPaused, loadMoreError, groups.length])
+
       const onKeyDown = React.useCallback(function (event) {
         if (event.nativeEvent?.isComposing === true) return
         if (event.key === 'Enter') {
@@ -407,36 +657,77 @@ window.__ModuleLoader__.load({
             clearTimeout(timerRef.current)
             timerRef.current = null
           }
-          runSearch(query, scope)
+          void loadFirstPage(query.trim(), scope)
           return
         }
         if (event.key === 'Escape') {
           event.preventDefault()
           props.onClose?.()
         }
-      }, [query, scope, runSearch, props])
+      }, [query, scope, loadFirstPage, props])
 
       const clear = React.useCallback(function () {
         setQuery('')
+        trackerRef.current.abort()
+        seqRef.current += 1
         if (timerRef.current !== null) {
           clearTimeout(timerRef.current)
           timerRef.current = null
         }
-        seqRef.current += 1
-        setHits([])
+        cursorRef.current = null
+        hasMoreRef.current = false
+        loadingRef.current = false
+        autoEmptyRef.current = 0
         setGroups([])
+        setHasMore(false)
+        setLoadingMore(false)
+        setLoadMoreError('')
+        setAutoPaused(false)
         setStatus('idle')
         setError('')
         try { inputRef.current?.focus?.() } catch (error) { /* 忽略 */ }
       }, [])
 
+      const totalHits = groups.reduce(function (sum, group) {
+        return sum + (Array.isArray(group.hits) ? group.hits.length : 0)
+      }, 0)
+
       let statusText = ''
       if (status === 'searching') statusText = '搜索中…'
-      else if (status === 'done') statusText = '共 ' + hits.length + ' 条结果 / ' + groups.length + ' 个会话（每会话最多 ' + PER_SESSION + ' 条）'
-      else if (status === 'error') statusText = '搜索失败：' + error
+      else if (status === 'done') {
+        statusText = '共 ' + totalHits + ' 条结果 / ' + groups.length + ' 个会话（每会话最多 ' + PER_SESSION + ' 条）'
+        if (hasMore && !autoPaused && loadMoreError === '' && !loadingMore) statusText += ' · 向下滚动加载更多'
+      } else if (status === 'error') statusText = '搜索失败：' + error
       else statusText = '输入关键词后回车；当前范围：' + scopeLabel(scope)
 
-      return React.createElement('section', { className: 'dsj-page' },
+      let sentinelContent = null
+      if (loadingMore) {
+        sentinelContent = React.createElement('span', { className: 'dsj-loading' },
+          React.createElement('span', { className: 'dsj-spinner' }),
+          '正在加载…')
+      } else if (loadMoreError !== '') {
+        sentinelContent = React.createElement(React.Fragment, null,
+          React.createElement('span', null, '加载失败：' + loadMoreError),
+          React.createElement('button', {
+            type: 'button',
+            className: 'dsj-sentinel-btn',
+            onClick: function () { void loadMore(true) },
+          }, '重试'))
+      } else if (autoPaused) {
+        sentinelContent = React.createElement(React.Fragment, null,
+          React.createElement('span', null, '已自动扫描 3 页，暂未找到更多结果'),
+          React.createElement('button', {
+            type: 'button',
+            className: 'dsj-sentinel-btn',
+            onClick: function () { void loadMore(true) },
+          }, '继续搜索'))
+      } else if (status === 'done' && hasMore) {
+        sentinelContent = React.createElement('span', null, '向下滚动加载更多')
+      } else if (status === 'done' && groups.length > 0) {
+        sentinelContent = React.createElement('span', null, '没有更多了')
+      }
+
+      return React.createElement('section', { ref: pageRef, className: 'dsj-page' },
         React.createElement('div', { className: 'dsj-inner' },
           React.createElement('header', { className: 'dsj-head' },
             React.createElement('div', null,
@@ -483,7 +774,7 @@ window.__ModuleLoader__.load({
                   clearTimeout(timerRef.current)
                   timerRef.current = null
                 }
-                runSearch(query, scope)
+                void loadFirstPage(query.trim(), scope)
               },
             }, '搜索'),
           ),
@@ -546,12 +837,17 @@ window.__ModuleLoader__.load({
                 )
               }),
             )
-            : (status === 'done'
+            : (status === 'done' && !loadingMore
               ? React.createElement('p', { className: 'dsj-empty' }, emptyText(scope, query.trim()))
               : null),
+          React.createElement('div', {
+            ref: sentinelRef,
+            className: 'dsj-sentinel',
+          }, sentinelContent),
         ),
       )
     }
+
 
     /* ------------------------------------------------------------------ 跳转 */
 
@@ -994,6 +1290,9 @@ window.__ModuleLoader__.load({
         groupsFromResponse: groupsFromResponse,
         scopeOptions: SCOPE_OPTIONS,
         SearchPage: SearchPage,
+        mergeGroups: mergeGroups,
+        autoContinuePlan: autoContinuePlan,
+        createRequestTracker: createRequestTracker,
       },
     }
   },
