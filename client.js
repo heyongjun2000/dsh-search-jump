@@ -278,7 +278,7 @@ window.__ModuleLoader__.load({
         className: 'dsj-hit',
         title: hasTurn ? '打开会话并跳到第 ' + turn + ' 轮' : '打开会话',
         onClick: function () {
-          if (typeof props.onOpen === 'function') props.onOpen(hit)
+          if (typeof props.onOpen === 'function') props.onOpen({ ...hit, query })
         },
       },
       React.createElement('span', { className: 'dsj-hit-top' },
@@ -794,14 +794,15 @@ window.__ModuleLoader__.load({
         try { inputRef.current?.focus?.() } catch (error) { /* 忽略 */ }
       }, [])
 
-      const totalHits = groups.reduce(function (sum, group) {
+      const sessionCount = view === 'flat' ? new Set(flatHits.map(hit => hit.sessionId)).size : groups.length
+      const totalHits = view === 'flat' ? flatHits.length : groups.reduce(function (sum, group) {
         return sum + (Array.isArray(group.hits) ? group.hits.length : 0)
       }, 0)
 
       let statusText = ''
       if (status === 'searching') statusText = '搜索中…'
       else if (status === 'done') {
-        statusText = '已加载 ' + totalHits + ' 条命中 / ' + groups.length + ' 个会话'
+        statusText = '已加载 ' + totalHits + ' 条命中 / ' + sessionCount + ' 个会话'
         if (hasMore && !autoPaused && loadMoreError === '' && !loadingMore) statusText += ' · 向下滚动加载更多'
       } else if (status === 'error') statusText = '搜索失败：' + error
       else statusText = '输入关键词后回车；当前范围：' + scopeLabel(scope)
@@ -998,7 +999,19 @@ window.__ModuleLoader__.load({
     }
 
     /** 在当前滚动容器里找目标轮次的一个可见节点。 */
-    function findTurnRow (scroller, turn) {
+    function matchingPassage (row, hit) {
+      const needle = String(hit?.query || '').trim().toLowerCase()
+      if (!needle) return row
+      const kind = row.getAttribute?.('data-chat-flow-kind')
+      if (['assistant', 'user', 'tool'].includes(kind) && hit.role && kind !== hit.role) return null
+      // Prefer the paragraph rather than centering a long answer container.
+      const content = el => String(el.innerText ?? '').toLowerCase()
+      const candidates = Array.from(row.querySelectorAll?.('p,li,pre,td,blockquote,h1,h2,h3,h4') || []).filter(el => el.getClientRects().length && content(el).includes(needle))
+      const parts = String(hit.snippet || '').toLowerCase().split(/…|\.\.\./).map(s => s.trim()).filter(s => s.includes(needle))
+      return candidates.find(el => parts.some(s => content(el).includes(s))) || candidates[0] || (content(row).includes(needle) ? row : null)
+    }
+
+    function findTurnRow (scroller, turn, hit) {
       if (scroller === null) return null
       let rows
       try {
@@ -1011,7 +1024,8 @@ window.__ModuleLoader__.load({
         try {
           if (typeof row.getClientRects === 'function' && row.getClientRects().length === 0) continue
         } catch (error) { /* 忽略 */ }
-        return row
+        const passage = matchingPassage(row, hit)
+        if (passage !== null) return passage
       }
       return null
     }
@@ -1490,7 +1504,7 @@ window.__ModuleLoader__.load({
         const scroller = findScroller()
         let row = null
         if (scroller !== null && isTargetSession(scroller, sessionId)) {
-          row = findTurnRow(scroller, turn)
+          row = findTurnRow(scroller, turn, settings.hit)
         }
         debugLog('rail poll', {
           turn,
@@ -1592,13 +1606,23 @@ window.__ModuleLoader__.load({
           rowCount: countTurnRows(scroller),
         })
         if (scroller !== null && isTargetSession(scroller, targetSessionId)) {
-          const row = findTurnRow(scroller, targetTurn)
+          const row = findTurnRow(scroller, targetTurn, settings.hit)
           if (row !== null) {
             // 目标一出现就停止轮询：先滚动、校验，再高亮。
             await revealRow(row, scroller)
             flash(row)
             logJumpDone('scroll', targetTurn, startedAt)
             return true
+          }
+
+          if (settings.hit?.query) {
+            const loadedRow = findTurnRow(scroller, targetTurn)
+            if (loadedRow !== null) {
+              await revealRow(loadedRow, scroller)
+              if (generation !== jumpGeneration) return false
+              lastJumpFailure = `已到第 ${targetTurn} 轮，但可见正文中未找到原词。可以展开该轮的折叠内容后重试。`
+              return false
+            }
           }
 
           // 顶到顶部，触发 Chat 的历史自动分页。
@@ -1628,6 +1652,7 @@ window.__ModuleLoader__.load({
      */
     function createJumpController (deps) {
       const store = deps.store
+      let lastHit = null
 
       /** 读宿主给的失败原因；没有就用兜底文案。 */
       function failureReason (fallback) {
@@ -1662,10 +1687,11 @@ window.__ModuleLoader__.load({
         const sessionId = typeof hit?.sessionId === 'string' ? hit.sessionId : ''
         const turn = Number(hit?.turn)
         if (sessionId === '' || !Number.isFinite(turn) || turn <= 0) return Promise.resolve(false)
+        lastHit = hit
         clearReason()
         store.set({ status: 'running', sessionId, turn, message: '', retries: 0 })
         return Promise.resolve()
-          .then(function () { return deps.jump(turn, { sessionId, ...options }) })
+          .then(function () { return deps.jump(turn, { sessionId, hit, ...options }) })
           .then(function (ok) {
             if (ok) {
               store.set({ status: 'idle', message: '' })
@@ -1686,7 +1712,6 @@ window.__ModuleLoader__.load({
         const state = store.get()
         if (state.status !== 'failed' || state.sessionId === '' || !(state.turn > 0)) return false
         const retries = (state.retries ?? 0) + 1
-        try { deps.closePanel() } catch (error) { /* 已内部处理 */ }
         let opened = false
         try { opened = deps.openSession(state.sessionId) } catch (error) { opened = false }
         if (!opened) {
@@ -1696,7 +1721,7 @@ window.__ModuleLoader__.load({
         clearReason()
         store.set({ status: 'running', message: '', retries })
         Promise.resolve()
-          .then(function () { return deps.jump(state.turn, { sessionId: state.sessionId }) })
+          .then(function () { return deps.jump(state.turn, { sessionId: state.sessionId, hit: lastHit }) })
           .then(function (ok) {
             if (ok) store.set({ status: 'idle', message: '' })
             else {

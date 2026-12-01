@@ -1400,6 +1400,23 @@ async function runClientChecks () {
     check(idleTree?.args?.[0] === 'section', 'SearchPage 能构造页面根节点')
     check(findElements(idleTree, 'dsj-scope').length === 3, 'SearchPage 渲染 3 个 scope 按钮')
     check(findElements(idleTree, 'dsj-sentinel').length === 1, 'SearchPage 渲染底部 sentinel')
+    const defaultUseState = fakeReact.useState
+    let stateIndex = 0
+    const flatRows = [
+      { sessionId: 's-1', turn: 1, eventSeq: 1 },
+      { sessionId: 's-1', turn: 2, eventSeq: 2 },
+      { sessionId: 's-2', turn: 1, eventSeq: 1 },
+    ]
+    try {
+      fakeReact.useState = initial => {
+        const index = stateIndex++
+        return defaultUseState(index === 4 ? flatRows : index === 8 ? 'done' : initial)
+      }
+      const flatTree = test.SearchPage({})
+      check(JSON.stringify(flatTree).includes('已加载 3 条命中 / 2 个会话'), '时间线计数使用实际命中，并按会话去重')
+    } finally {
+      fakeReact.useState = defaultUseState
+    }
     check(findElements(idleTree, 'dsj-retry-banner').length === 0, '无失败状态不渲染重试 banner')
 
     test.jumpStore.set({
@@ -1474,6 +1491,16 @@ async function runClientChecks () {
     check(domHit.rowNode.scrollOptions?.block === 'center', '命中后 scrollIntoView({block:center})')
     check(domHit.rowNode.classList.added.includes('dsj-jump-flash'), '命中后加高亮')
     check(domHit.scroller.scrollWrites === 0, '目标已出现：停止轮询')
+
+    const domPassage = makeFakeDom({ turn: 3 })
+    const paragraph = { ...makeRowNode(), innerText: '这里有搜索词' }
+    domPassage.rowNode.innerText = '前言 这里有搜索词'
+    domPassage.rowNode.querySelectorAll = () => [paragraph]
+    sandbox.document = domPassage.document
+    check(await jump(3, { initialDelayMs: 0, hit: { query: '搜索词' } }), '跳转到包含原词的段落')
+    check(paragraph.scrollCalls === 1 && domPassage.rowNode.scrollCalls === 0, '长消息定位到段落而非整轮')
+    check(!await jump(3, { initialDelayMs: 0, hit: { query: '另一词' } }), '轮次已加载但没有原词时不报告成功')
+    check(test.lastJumpFailure().includes('可见正文中未找到原词'), '缺少可见原词时提示实际落点')
 
     const domOther = makeFakeDom({ sessionId: 'session-other', turn: 3, present: true })
     sandbox.document = domOther.document
@@ -1805,8 +1832,13 @@ async function runClientChecks () {
 
   let jumpCalls = 0
   const retryOpened = []
+  const jumpHits = []
   const controller = test.createJumpController?.({
-    jump: async () => { jumpCalls += 1; return jumpCalls > 1 },
+    jump: async (turn, options) => {
+      jumpHits.push(options.hit)
+      jumpCalls += 1
+      return jumpCalls > 1
+    },
     openSession: (id) => { retryOpened.push(id); return true },
     closePanel: () => {},
     store,
@@ -1814,12 +1846,14 @@ async function runClientChecks () {
   check(typeof controller?.run === 'function' && typeof controller?.retry === 'function', 'createJumpController 暴露 run/retry')
   if (controller !== null && controller !== undefined) {
     store.set({ status: 'idle', sessionId: '', turn: 0, message: '', retries: 0 })
-    const firstRun = await controller.run({ sessionId: 's-1', turn: 3 })
+    const originalHit = { sessionId: 's-1', turn: 3, query: '关键词' }
+    const firstRun = await controller.run(originalHit)
     check(firstRun === false && store.get().status === 'failed', '跳转失败进入 failed')
     check(store.get().message.includes('未找到轮次轨道'), '失败消息说明卡在没找到轮次轨道')
     check(controller.retry() === true, 'retry() 返回 true')
     await delay(20)
     check(retryOpened[0] === 's-1' && jumpCalls === 2, 'retry 重新打开会话并再跳一次')
+    check(jumpHits.length === 2 && jumpHits.every(hit => hit === originalHit), '首次跳转和重试均保留原始命中与关键词')
     check(store.get().status === 'idle' && store.get().retries === 1, '重试成功回到 idle 并记录次数')
   }
 
