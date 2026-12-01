@@ -1,0 +1,1000 @@
+// dsh-search-jump — 浏览器半边（零构建，直接由 __ModuleLoader__ 加载）。
+//
+// 外壳只是注册 factory；真正的插件对象在 factory 里返回：
+//   { inject: ['slots', 'uiWorkspace'], apply(ctx) }
+// React 走宿主的共享模块表 require('react')，不额外打包。
+window.__ModuleLoader__.load({
+  id: 'dsh-search-jump',
+  factory: (require) => {
+    const React = require('react')
+
+    const PLUGIN_ID = 'dsh-search-jump'
+    const API_SEARCH = '/search-jump/api/search'
+    const SEARCH_LIMIT = 30
+    const PER_SESSION = 3
+    const DEBOUNCE_MS = 250
+    const JUMP_TIMEOUT_MS = 15000
+    const JUMP_FIRST_INTERVAL_MS = 300
+    const JUMP_LATER_INTERVAL_MS = 500
+    const JUMP_FIRST_PHASE_TRIES = 5
+    const JUMP_MAX_TRIES = 40
+    const HIGHLIGHT_MS = 2000
+
+    /** 搜索范围。 */
+    const SCOPE_OPTIONS = [
+      { value: 'dialog', label: '对话' },
+      { value: 'title', label: '标题' },
+      { value: 'all', label: '全部' },
+    ]
+
+    /** 页面与高亮样式；只注入一次，卸载时移除。 */
+    const STYLES = [
+      '.dsj-page{display:flex;flex-direction:column;height:100%;min-height:0;box-sizing:border-box;padding:calc(var(--dsh-frame-top-clearance,24px) + 12px) clamp(16px,4vw,48px) 40px;overflow:auto;color:var(--dsw-alias-label-primary,inherit)}',
+      '.dsj-inner{width:100%;max-width:920px;margin:0 auto}',
+      '.dsj-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:16px}',
+      '.dsj-title{margin:0;font-size:20px;line-height:28px;font-weight:600}',
+      '.dsj-sub{margin:6px 0 0;font-size:13px;line-height:20px;color:var(--dsw-alias-label-tertiary,#888)}',
+      '.dsj-close{flex:none;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:9px;border:1px solid transparent;background:transparent;color:var(--dsw-alias-label-secondary,inherit);cursor:pointer;font:inherit}',
+      '.dsj-close:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12));color:var(--dsw-alias-label-primary,inherit)}',
+      '.dsj-searchbar{display:flex;gap:8px;align-items:center}',
+      '.dsj-input{flex:1 1 auto;min-width:0;height:42px;padding:0 14px;border-radius:10px;border:1px solid color-mix(in srgb,var(--dsw-alias-label-tertiary,#888) 30%,transparent);background:var(--dsw-alias-bg-base,Canvas);color:inherit;font:inherit;font-size:14px;outline:none}',
+      '.dsj-input::placeholder{color:var(--dsw-alias-label-tertiary,#999)}',
+      '.dsj-input:focus{border-color:var(--dsw-alias-brand-primary,#4d6bfe);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 18%,transparent)}',
+      '.dsj-action{flex:none;height:42px;padding:0 16px;border-radius:10px;border:1px solid color-mix(in srgb,var(--dsw-alias-label-tertiary,#888) 30%,transparent);background:transparent;color:inherit;font:inherit;font-size:13px;cursor:pointer}',
+      '.dsj-action:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12))}',
+      '.dsj-action:disabled{opacity:.5;cursor:default}',
+      '.dsj-clear{flex:none;height:42px;width:42px;border-radius:10px;border:1px solid transparent;background:transparent;color:var(--dsw-alias-label-tertiary,#888);cursor:pointer;font-size:18px;line-height:1}',
+      '.dsj-clear:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12));color:inherit}',
+      '.dsj-scopes{display:flex;gap:6px;align-items:center;margin-top:10px}',
+      '.dsj-scope{height:30px;padding:0 12px;border-radius:999px;border:1px solid color-mix(in srgb,var(--dsw-alias-label-tertiary,#888) 26%,transparent);background:transparent;color:var(--dsw-alias-label-secondary,inherit);font:inherit;font-size:12px;cursor:pointer}',
+      '.dsj-scope:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.1))}',
+      '.dsj-scope-active{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 55%,transparent);background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 14%,transparent);color:var(--dsw-alias-brand-primary,#4d6bfe)}',
+      '.dsj-status{min-height:18px;margin:10px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#888)}',
+      '.dsj-status-error{color:var(--dsw-alias-label-danger,#d33)}',
+      '.dsj-retry-banner{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;padding:9px 12px;border-radius:10px;border:1px solid color-mix(in srgb,var(--dsw-alias-label-danger,#d33) 35%,transparent);background:color-mix(in srgb,var(--dsw-alias-label-danger,#d33) 8%,transparent);font-size:12px;line-height:18px}',
+      '.dsj-retry-text{flex:1 1 260px;min-width:0}',
+      '.dsj-retry-btn{flex:none;height:28px;padding:0 12px;border-radius:8px;border:1px solid color-mix(in srgb,var(--dsw-alias-label-tertiary,#888) 28%,transparent);background:transparent;color:inherit;font:inherit;font-size:12px;cursor:pointer}',
+      '.dsj-retry-btn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12))}',
+      '.dsj-results{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-direction:column;gap:14px}',
+      '.dsj-group{display:flex;flex-direction:column;gap:8px;min-width:0}',
+      '.dsj-group-head{display:flex;align-items:center;gap:8px;min-width:0;padding:0 2px}',
+      '.dsj-group-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;line-height:18px;font-weight:600;color:var(--dsw-alias-label-secondary,inherit)}',
+      '.dsj-group-count{flex:none;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#999)}',
+      '.dsj-toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:80;display:flex;align-items:center;gap:10px;max-width:min(560px,calc(100vw - 32px));box-sizing:border-box;padding:10px 12px;border-radius:12px;border:1px solid color-mix(in srgb,var(--dsw-alias-label-danger,#d33) 35%,transparent);background:var(--dsw-alias-bg-elevated,Canvas);box-shadow:0 8px 28px rgba(0,0,0,.18);font-size:12px;line-height:18px;pointer-events:auto}',
+      '.dsj-toast-text{flex:1 1 auto;min-width:0}',
+      '.dsj-hit{display:block;width:100%;box-sizing:border-box;text-align:left;padding:12px 14px;border-radius:12px;border:1px solid color-mix(in srgb,var(--dsw-alias-label-tertiary,#888) 22%,transparent);background:color-mix(in srgb,var(--dsw-alias-bg-base,Canvas) 86%,transparent);color:inherit;font:inherit;cursor:pointer;transition:border-color .12s ease,background .12s ease}',
+      '.dsj-hit:hover{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 45%,transparent);background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.1))}',
+      '.dsj-hit:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#4d6bfe);outline-offset:2px}',
+      '.dsj-hit-top{display:flex;align-items:center;gap:8px;min-width:0}',
+      '.dsj-hit-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;line-height:20px;font-weight:600}',
+      '.dsj-badge{flex:none;display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:999px;font-size:11px;line-height:20px;background:color-mix(in srgb,var(--dsw-alias-label-tertiary,#888) 14%,transparent);color:var(--dsw-alias-label-secondary,inherit);white-space:nowrap}',
+      '.dsj-badge-turn{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 15%,transparent);color:var(--dsw-alias-brand-primary,#4d6bfe)}',
+      '.dsj-hit-meta{margin-top:4px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#999);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.dsj-snippet{margin-top:6px;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary,inherit);word-break:break-word}',
+      '.dsj-mark{background:color-mix(in srgb,#f2c94c 40%,transparent);color:inherit;border-radius:3px;padding:0 1px}',
+      '.dsj-empty{margin:28px 0 0;text-align:center;font-size:13px;line-height:20px;color:var(--dsw-alias-label-tertiary,#888)}',
+      '.dsj-jump-flash{animation:dsj-jump-flash 2s ease-out;outline:2px solid var(--dsw-alias-brand-primary,#4d6bfe);outline-offset:2px;border-radius:10px}',
+      '@keyframes dsj-jump-flash{0%{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 22%,transparent)}60%{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 10%,transparent)}100%{background:transparent}}',
+    ].join('\n')
+
+    /** 安全地把样式挂到 document.head；没有 DOM 时退化为 no-op。 */
+    function injectStyles () {
+      if (typeof document === 'undefined' || document === null) return function () {}
+      try {
+        const existing = document.querySelector('style[data-plugin="' + PLUGIN_ID + '"]')
+        if (existing !== null) {
+          existing.textContent = STYLES
+          return function () {}
+        }
+        const style = document.createElement('style')
+        style.setAttribute('data-plugin', PLUGIN_ID)
+        style.textContent = STYLES
+        const parent = document.head ?? document.documentElement
+        parent.appendChild(style)
+        return function () {
+          try { style.remove() } catch (error) { /* 忽略 */ }
+        }
+      } catch (error) {
+        console.warn('[dsh-search-jump] 注入样式失败：', error)
+        return function () {}
+      }
+    }
+
+    /** 侧栏行图标（放大镜）。 */
+    function SearchIcon (props) {
+      const size = props !== null && typeof props === 'object' && typeof props.size === 'number' ? props.size : 16
+      return React.createElement('svg', {
+        width: size,
+        height: size,
+        viewBox: '0 0 16 16',
+        fill: 'none',
+        'aria-hidden': true,
+      },
+      React.createElement('circle', {
+        cx: 7, cy: 7, r: 4.5,
+        stroke: 'currentColor', strokeWidth: 1.75, fill: 'none',
+      }),
+      React.createElement('path', {
+        d: 'M10.5 10.5 L14 14',
+        stroke: 'currentColor', strokeWidth: 1.75, strokeLinecap: 'round',
+      }))
+    }
+
+    /** 关闭图标。 */
+    function CloseIcon () {
+      return React.createElement('svg', {
+        width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true,
+      },
+      React.createElement('path', {
+        d: 'M3.5 3.5 L12.5 12.5 M12.5 3.5 L3.5 12.5',
+        stroke: 'currentColor', strokeWidth: 1.75, strokeLinecap: 'round',
+      }))
+    }
+
+    /** 转义正则元字符，供高亮用。 */
+    function escapeRegExp (value) {
+      return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    }
+
+    /** 把命中词包成 <mark>；query 为空时原样返回。 */
+    function highlightText (text, query) {
+      const source = String(text ?? '')
+      const needle = String(query ?? '').trim()
+      if (needle === '') return source
+      let parts
+      try {
+        parts = source.split(new RegExp('(' + escapeRegExp(needle) + ')', 'gi'))
+      } catch (error) {
+        return source
+      }
+      return parts.map((part, index) => (
+        index % 2 === 1
+          ? React.createElement('mark', { key: 'm' + index, className: 'dsj-mark' }, part)
+          : part
+      ))
+    }
+
+    /** 格式化命中时间：今天显示 HH:mm，否则 YYYY-MM-DD HH:mm。 */
+    function formatTime (value) {
+      if (!Number.isFinite(value) || value <= 0) return ''
+      try {
+        const date = new Date(value)
+        const now = new Date()
+        const pad = (number) => String(number).padStart(2, '0')
+        const time = pad(date.getHours()) + ':' + pad(date.getMinutes())
+        const sameDay = date.getFullYear() === now.getFullYear() &&
+          date.getMonth() === now.getMonth() &&
+          date.getDate() === now.getDate()
+        if (sameDay) return time
+        return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' + time
+      } catch (error) {
+        return ''
+      }
+    }
+
+    /** 角色 badge 文案。 */
+    function roleLabel (role) {
+      if (role === 'user') return '我'
+      if (role === 'assistant') return '助手'
+      if (role === 'title') return '标题'
+      if (typeof role === 'string' && role.startsWith('tool/')) return '工具'
+      return role === '' ? '事件' : String(role)
+    }
+
+    /** 标题兜底。 */
+    function displayTitle (hit) {
+      const title = typeof hit.title === 'string' ? hit.title.trim() : ''
+      if (title !== '') return title
+      const id = typeof hit.sessionId === 'string' ? hit.sessionId : ''
+      return id === '' ? '未命名会话' : '未命名会话 · ' + id.slice(0, 12)
+    }
+
+    /**
+     * 跳转状态（模块级）：面板与 shell.overlay 的浮层都订阅它。
+     * status: idle | running | failed
+     */
+    const jumpStore = {
+      state: {
+        status: 'idle',
+        sessionId: '',
+        turn: 0,
+        message: '',
+        retries: 0,
+      },
+      listeners: new Set(),
+      get () { return this.state },
+      set (patch) {
+        this.state = { ...this.state, ...patch }
+        for (const listener of this.listeners) {
+          try { listener() } catch (error) { /* 忽略 */ }
+        }
+      },
+      subscribe (listener) {
+        this.listeners.add(listener)
+        return () => { this.listeners.delete(listener) }
+      },
+    }
+
+    /** 订阅跳转状态的 hook。 */
+    function useJumpState () {
+      const [, force] = React.useReducer((value) => value + 1, 0)
+      React.useEffect(function () {
+        return jumpStore.subscribe(force)
+      }, [])
+      return jumpStore.get()
+    }
+
+    /** 一个结果行。 */
+    function HitRow (props) {
+      const hit = props.hit
+      const query = props.query
+      const turn = Number(hit.turn)
+      const isTitle = hit.role === 'title'
+      const hasTurn = Number.isFinite(turn) && turn > 0
+      const time = formatTime(Number(hit.time))
+      const snippet = typeof hit.snippet === 'string' ? hit.snippet : ''
+      const meta = [
+        time,
+        typeof hit.sessionId === 'string' ? hit.sessionId.slice(0, 12) : '',
+      ].filter((part) => part !== '').join(' · ')
+
+      return React.createElement('button', {
+        type: 'button',
+        className: 'dsj-hit',
+        title: hasTurn ? '打开会话并跳到第 ' + turn + ' 轮' : '打开会话',
+        onClick: function () {
+          if (typeof props.onOpen === 'function') props.onOpen(hit)
+        },
+      },
+      React.createElement('span', { className: 'dsj-hit-top' },
+        React.createElement('span', { className: 'dsj-hit-title' }, displayTitle(hit)),
+        React.createElement('span', { className: 'dsj-badge' }, roleLabel(hit.role)),
+        React.createElement('span', { className: 'dsj-badge dsj-badge-turn' },
+          isTitle ? '标题命中' : (hasTurn ? '第 ' + turn + ' 轮' : '轮次未知')),
+      ),
+      meta !== '' ? React.createElement('span', { className: 'dsj-hit-meta' }, meta) : null,
+      React.createElement('span', { className: 'dsj-snippet' },
+        snippet === '' ? '（无片段）' : highlightText(snippet, query)),
+      )
+    }
+
+    /** 把响应整理成分组；兼容没有 groups 的旧版 Host。 */
+    function groupsFromResponse (body) {
+      if (Array.isArray(body?.groups) && body.groups.length > 0) {
+        return body.groups.filter(function (group) {
+          return group !== null && typeof group === 'object' &&
+            Array.isArray(group.hits) && group.hits.length > 0
+        })
+      }
+      const list = Array.isArray(body?.hits) ? body.hits : []
+      const groups = []
+      let current = null
+      for (const hit of list) {
+        if (hit === null || typeof hit !== 'object') continue
+        if (current === null || current.sessionId !== hit.sessionId) {
+          current = {
+            sessionId: typeof hit.sessionId === 'string' ? hit.sessionId : '',
+            title: typeof hit.title === 'string' ? hit.title : '',
+            hits: [],
+          }
+          groups.push(current)
+        }
+        current.hits.push(hit)
+      }
+      return groups
+    }
+
+    /** 当前 scope 对应文案。 */
+    function scopeLabel (scope) {
+      const found = SCOPE_OPTIONS.find((option) => option.value === scope)
+      return found === undefined ? '对话' : found.label
+    }
+
+    /** 空结果文案。 */
+    function emptyText (scope, query) {
+      if (scope === 'title') return '没有标题包含「' + query + '」的会话。'
+      if (scope === 'all') return '没有找到含「' + query + '」的对话或工具结果。'
+      return '没有找到含「' + query + '」的对话。'
+    }
+
+    /** 主面板：输入 + 防抖搜索 + 分组结果列表。 */
+    function SearchPage (props) {
+      const [query, setQuery] = React.useState('')
+      const [scope, setScope] = React.useState('dialog')
+      const [hits, setHits] = React.useState([])
+      const [groups, setGroups] = React.useState([])
+      const [status, setStatus] = React.useState('idle')
+      const [error, setError] = React.useState('')
+      const jumpState = useJumpState()
+      const inputRef = React.useRef(null)
+      const timerRef = React.useRef(null)
+      const seqRef = React.useRef(0)
+
+      React.useEffect(function () {
+        try { inputRef.current?.focus?.() } catch (error) { /* 忽略 */ }
+      }, [])
+
+      /** 真正发请求；seq 用来丢弃过期响应。 */
+      const runSearch = React.useCallback(function (raw, activeScope) {
+        const text = String(raw ?? '').trim()
+        const scopeValue = SCOPE_OPTIONS.some((option) => option.value === activeScope)
+          ? activeScope
+          : 'dialog'
+        const seq = seqRef.current + 1
+        seqRef.current = seq
+        if (text === '') {
+          setHits([])
+          setGroups([])
+          setStatus('idle')
+          setError('')
+          return
+        }
+        setStatus('searching')
+        setError('')
+        const url = API_SEARCH +
+          '?q=' + encodeURIComponent(text) +
+          '&limit=' + SEARCH_LIMIT +
+          '&perSession=' + PER_SESSION +
+          '&scope=' + encodeURIComponent(scopeValue)
+        let request
+        try {
+          request = fetch(url, {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: { accept: 'application/json' },
+          })
+        } catch (failure) {
+          setStatus('error')
+          setError(failure instanceof Error ? failure.message : String(failure))
+          return
+        }
+        request.then(function (response) {
+          return response.json().catch(function () { return null }).then(function (body) {
+            if (seq !== seqRef.current) return
+            if (!response.ok) {
+              throw new Error(body?.error?.message ?? ('HTTP ' + response.status))
+            }
+            if (body === null || body.ok !== true) {
+              throw new Error(body?.error?.message ?? '搜索失败')
+            }
+            const list = Array.isArray(body.hits) ? body.hits : []
+            setHits(list)
+            setGroups(groupsFromResponse(body))
+            setStatus('done')
+          })
+        }).catch(function (failure) {
+          if (seq !== seqRef.current) return
+          setHits([])
+          setGroups([])
+          setStatus('error')
+          setError(failure instanceof Error ? failure.message : String(failure))
+        })
+      }, [])
+
+      // 250ms 防抖；query/scope 一变化就先作废旧请求。
+      React.useEffect(function () {
+        if (timerRef.current !== null) {
+          clearTimeout(timerRef.current)
+          timerRef.current = null
+        }
+        const text = query.trim()
+        seqRef.current += 1
+        if (text === '') {
+          setHits([])
+          setGroups([])
+          setStatus('idle')
+          setError('')
+          return function () {}
+        }
+        timerRef.current = setTimeout(function () {
+          timerRef.current = null
+          runSearch(text, scope)
+        }, DEBOUNCE_MS)
+        return function () {
+          if (timerRef.current !== null) {
+            clearTimeout(timerRef.current)
+            timerRef.current = null
+          }
+        }
+      }, [query, scope, runSearch])
+
+      /** 回车立即搜索；Esc 关闭面板。输入法组合中的回车不触发搜索。 */
+      const onKeyDown = React.useCallback(function (event) {
+        if (event.nativeEvent?.isComposing === true) return
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          if (timerRef.current !== null) {
+            clearTimeout(timerRef.current)
+            timerRef.current = null
+          }
+          runSearch(query, scope)
+          return
+        }
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          props.onClose?.()
+        }
+      }, [query, scope, runSearch, props])
+
+      const clear = React.useCallback(function () {
+        setQuery('')
+        if (timerRef.current !== null) {
+          clearTimeout(timerRef.current)
+          timerRef.current = null
+        }
+        seqRef.current += 1
+        setHits([])
+        setGroups([])
+        setStatus('idle')
+        setError('')
+        try { inputRef.current?.focus?.() } catch (error) { /* 忽略 */ }
+      }, [])
+
+      let statusText = ''
+      if (status === 'searching') statusText = '搜索中…'
+      else if (status === 'done') statusText = '共 ' + hits.length + ' 条结果 / ' + groups.length + ' 个会话（每会话最多 ' + PER_SESSION + ' 条）'
+      else if (status === 'error') statusText = '搜索失败：' + error
+      else statusText = '输入关键词后回车；当前范围：' + scopeLabel(scope)
+
+      return React.createElement('section', { className: 'dsj-page' },
+        React.createElement('div', { className: 'dsj-inner' },
+          React.createElement('header', { className: 'dsj-head' },
+            React.createElement('div', null,
+              React.createElement('h2', { className: 'dsj-title' }, '搜索跳转'),
+              React.createElement('p', { className: 'dsj-sub' },
+                '跨会话全文搜索；点击结果打开会话并自动滚到命中的那一轮。'),
+            ),
+            React.createElement('button', {
+              type: 'button',
+              className: 'dsj-close',
+              title: '关闭',
+              'aria-label': '关闭',
+              onClick: function () { props.onClose?.() },
+            }, React.createElement(CloseIcon)),
+          ),
+          React.createElement('div', { className: 'dsj-searchbar' },
+            React.createElement('input', {
+              ref: inputRef,
+              className: 'dsj-input',
+              type: 'search',
+              value: query,
+              placeholder: '搜索所有会话的对话内容…',
+              spellCheck: false,
+              autoComplete: 'off',
+              onChange: function (event) { setQuery(event.target.value) },
+              onKeyDown: onKeyDown,
+              'aria-label': '搜索关键词',
+            }),
+            query !== ''
+              ? React.createElement('button', {
+                type: 'button',
+                className: 'dsj-clear',
+                title: '清空',
+                'aria-label': '清空',
+                onClick: clear,
+              }, '×')
+              : null,
+            React.createElement('button', {
+              type: 'button',
+              className: 'dsj-action',
+              disabled: status === 'searching' || query.trim() === '',
+              onClick: function () {
+                if (timerRef.current !== null) {
+                  clearTimeout(timerRef.current)
+                  timerRef.current = null
+                }
+                runSearch(query, scope)
+              },
+            }, '搜索'),
+          ),
+          React.createElement('div', {
+            className: 'dsj-scopes',
+            role: 'group',
+            'aria-label': '搜索范围',
+          }, SCOPE_OPTIONS.map(function (option) {
+            const active = scope === option.value
+            return React.createElement('button', {
+              key: option.value,
+              type: 'button',
+              className: 'dsj-scope' + (active ? ' dsj-scope-active' : ''),
+              'aria-pressed': active,
+              onClick: function () { setScope(option.value) },
+            }, option.label)
+          })),
+          React.createElement('p', {
+            className: 'dsj-status' + (status === 'error' ? ' dsj-status-error' : ''),
+            role: status === 'error' ? 'alert' : 'status',
+          }, statusText),
+          jumpState.status === 'failed'
+            ? React.createElement('div', { className: 'dsj-retry-banner', role: 'alert' },
+              React.createElement('span', { className: 'dsj-retry-text' },
+                '跳到第 ' + jumpState.turn + ' 轮失败：' + jumpState.message),
+              React.createElement('button', {
+                type: 'button',
+                className: 'dsj-retry-btn',
+                onClick: function () { props.onRetryJump?.() },
+              }, '重试'),
+              React.createElement('button', {
+                type: 'button',
+                className: 'dsj-retry-btn',
+                onClick: function () { jumpStore.set({ status: 'idle', message: '' }) },
+              }, '关闭'),
+            )
+            : null,
+          groups.length > 0
+            ? React.createElement('div', { className: 'dsj-results' },
+              groups.map(function (group, groupIndex) {
+                const groupHits = Array.isArray(group.hits) ? group.hits : []
+                return React.createElement('section', {
+                  key: (group.sessionId ?? 'group') + ':' + groupIndex,
+                  className: 'dsj-group',
+                },
+                React.createElement('div', { className: 'dsj-group-head' },
+                  React.createElement('span', { className: 'dsj-group-title' },
+                    displayTitle({ title: group.title, sessionId: group.sessionId })),
+                  React.createElement('span', { className: 'dsj-group-count' },
+                    groupHits.length + ' 条'),
+                ),
+                groupHits.map(function (hit, hitIndex) {
+                  return React.createElement(HitRow, {
+                    key: (hit.sessionId ?? 'hit') + ':' + (hit.eventSeq ?? hitIndex) + ':' + hitIndex,
+                    hit: hit,
+                    query: query.trim(),
+                    onOpen: props.onOpenHit,
+                  })
+                }),
+                )
+              }),
+            )
+            : (status === 'done'
+              ? React.createElement('p', { className: 'dsj-empty' }, emptyText(scope, query.trim()))
+              : null),
+        ),
+      )
+    }
+
+    /* ------------------------------------------------------------------ 跳转 */
+
+    /** 单调递增的跳转代际：新的跳转会让旧的轮询自动退出。 */
+    let jumpGeneration = 0
+
+    function sleep (ms) {
+      return new Promise(function (resolve) { setTimeout(resolve, ms) })
+    }
+
+    function findScroller () {
+      if (typeof document === 'undefined' || document === null) return null
+      try { return document.querySelector('[data-conversation-scroll]') } catch (error) { return null }
+    }
+
+    /** 在当前滚动容器里找目标轮次的一个可见节点。 */
+    function findTurnRow (scroller, turn) {
+      if (scroller === null) return null
+      let rows
+      try {
+        rows = scroller.querySelectorAll('[data-chat-turn="' + String(turn) + '"]')
+      } catch (error) {
+        return null
+      }
+      for (const row of rows) {
+        if (row.hasAttribute('hidden')) continue
+        try {
+          if (typeof row.getClientRects === 'function' && row.getClientRects().length === 0) continue
+        } catch (error) { /* 忽略 */ }
+        return row
+      }
+      return null
+    }
+
+    /** 当前滚动容器是否已经切到目标会话（没有该标记时保持向后兼容）。 */
+    function isTargetSession (scroller, sessionId) {
+      if (typeof sessionId !== 'string' || sessionId === '') return true
+      try {
+        const root = scroller.closest('[data-conversation-session]')
+        if (root === null) return true
+        return root.getAttribute('data-conversation-session') === sessionId
+      } catch (error) {
+        return true
+      }
+    }
+
+    /** 顶到顶部时点击宿主的「加载更早」按钮，作为自动分页之外的补强。 */
+    function clickLoadEarlier () {
+      if (typeof document === 'undefined' || document === null) return
+      try {
+        const pattern = /^(加载更早|载入更早|加载历史|Load earlier|Load older|Loading earlier|Loading older)/i
+        const buttons = Array.from(document.querySelectorAll('button'))
+        for (const button of buttons) {
+          const text = (button.textContent ?? '').trim()
+          if (!pattern.test(text)) continue
+          if (button.disabled) return
+          button.click()
+          return
+        }
+      } catch (error) { /* 忽略 */ }
+    }
+
+    /** 上一次高亮的节点与计时器：连续跳转时先清掉旧的。 */
+    let highlightedRow = null
+    let highlightTimer = null
+
+    /** 高亮目标节点 2 秒；同一轮/跨轮连续跳转都先清掉上一个。 */
+    function flash (row) {
+      try {
+        if (highlightTimer !== null) {
+          clearTimeout(highlightTimer)
+          highlightTimer = null
+        }
+        if (highlightedRow !== null) {
+          try { highlightedRow.classList.remove('dsj-jump-flash') } catch (error) { /* 忽略 */ }
+        }
+        highlightedRow = row
+        row.classList.add('dsj-jump-flash')
+        highlightTimer = setTimeout(function () {
+          try { row.classList.remove('dsj-jump-flash') } catch (error) { /* 忽略 */ }
+          if (highlightedRow === row) highlightedRow = null
+          highlightTimer = null
+        }, HIGHLIGHT_MS)
+      } catch (error) { /* 忽略 */ }
+    }
+
+    /** 节点是否与滚动容器视口相交（没有几何 API 时按可见处理）。 */
+    function isRowVisible (row, scroller) {
+      try {
+        if (typeof row.getBoundingClientRect !== 'function') return true
+        if (typeof scroller.getBoundingClientRect !== 'function') return true
+        const rowRect = row.getBoundingClientRect()
+        const portRect = scroller.getBoundingClientRect()
+        return rowRect.bottom > portRect.top + 1 && rowRect.top < portRect.bottom - 1
+      } catch (error) {
+        return true
+      }
+    }
+
+    /**
+     * 先居中对齐，再校验是否真的落入视口；不在则重试一次。
+     * 仍不在视口时只警告，不判失败（目标已加载即算跳转成功）。
+     */
+    async function revealRow (row, scroller) {
+      try {
+        row.scrollIntoView({ block: 'center' })
+      } catch (error) {
+        try { row.scrollIntoView() } catch (ignored) { /* 忽略 */ }
+      }
+      await sleep(80)
+      if (!isRowVisible(row, scroller)) {
+        try {
+          row.scrollIntoView({ block: 'center' })
+        } catch (error) {
+          try { row.scrollIntoView() } catch (ignored) { /* 忽略 */ }
+        }
+        await sleep(80)
+      }
+      if (!isRowVisible(row, scroller)) {
+        console.warn('[dsh-search-jump] 目标节点已加载，但滚动后未确认落入视口。')
+      }
+      return true
+    }
+
+    /** 自适应轮询间隔：前 5 次 300ms，之后 500ms。 */
+    function jumpIntervalFor (attempt) {
+      return attempt < JUMP_FIRST_PHASE_TRIES ? JUMP_FIRST_INTERVAL_MS : JUMP_LATER_INTERVAL_MS
+    }
+
+    /**
+     * 跳到会话第 turn 轮。
+     *
+     * 依赖宿主 DOM 契约：
+     * - 滚动容器 [data-conversation-scroll]
+     * - 消息节点 [data-chat-turn="<轮次>"]
+     *
+     * 目标未加载时把 scrollTop 反复置 0，触发 Chat 的历史自动分页；
+     * 前 5 次间隔 300ms，之后 500ms，总超时 15 秒。失败只 console.warn。
+     *
+     * @param {number} turn 1 起的轮次号
+     * @param {{sessionId?: string, timeoutMs?: number, intervalMs?: number, maxTries?: number, initialDelayMs?: number}} [options]
+     * @returns {Promise<boolean>} 是否成功滚动并高亮
+     */
+    async function jumpToTurn (turn, options) {
+      const settings = options !== null && typeof options === 'object' ? options : {}
+      if (typeof document === 'undefined' || document === null) return false
+      const targetTurn = Number(turn)
+      if (!Number.isFinite(targetTurn) || targetTurn <= 0) return false
+      const targetSessionId = typeof settings.sessionId === 'string' ? settings.sessionId : ''
+
+      const generation = ++jumpGeneration
+      const timeoutMs = Number.isFinite(settings.timeoutMs) ? settings.timeoutMs : JUMP_TIMEOUT_MS
+      const maxTries = Number.isFinite(settings.maxTries) ? settings.maxTries : JUMP_MAX_TRIES
+      const initialDelayMs = Number.isFinite(settings.initialDelayMs) ? settings.initialDelayMs : 350
+      const startedAt = Date.now()
+      const deadline = startedAt + timeoutMs
+
+      // 等 openSession 完成首屏切换，避免在旧会话 DOM 里误判。
+      await sleep(initialDelayMs)
+
+      for (let attempt = 0; attempt < maxTries && Date.now() < deadline; attempt += 1) {
+        if (generation !== jumpGeneration) return false
+
+        const scroller = findScroller()
+        if (scroller !== null && isTargetSession(scroller, targetSessionId)) {
+          const row = findTurnRow(scroller, targetTurn)
+          if (row !== null) {
+            // 目标一出现就停止轮询：先滚动、校验，再高亮。
+            await revealRow(row, scroller)
+            flash(row)
+            return true
+          }
+
+          // 顶到顶部，触发 Chat 的历史自动分页。
+          try { scroller.scrollTop = 0 } catch (error) { /* 忽略 */ }
+          if ((attempt + 1) % 3 === 0) clickLoadEarlier()
+        }
+        await sleep(Number.isFinite(settings.intervalMs) ? settings.intervalMs : jumpIntervalFor(attempt))
+      }
+
+      console.warn(
+        '[dsh-search-jump] 第 ' + targetTurn + ' 轮在 ' +
+        Math.round((Date.now() - startedAt) / 1000) + 's 内没有加载出来；' +
+        '可能命中已归档会话，或 DSH 的 [data-chat-turn]/[data-conversation-scroll] 契约已变化。',
+      )
+      return false
+    }
+
+    /**
+     * 跳转控制器：把「运行 → 成功 / 失败 → 重试」收成可测试的纯逻辑。
+     * @param {{jump: Function, openSession: Function, closePanel: Function, store: typeof jumpStore}} deps
+     */
+    function createJumpController (deps) {
+      const store = deps.store
+
+      function markFailed (sessionId, turn, message, retries) {
+        store.set({
+          status: 'failed',
+          sessionId,
+          turn,
+          message,
+          retries: retries ?? 0,
+        })
+      }
+
+      /** 执行一次跳转；turn<=0（标题命中）直接返回 false，不进入失败态。 */
+      function run (hit, options) {
+        const sessionId = typeof hit?.sessionId === 'string' ? hit.sessionId : ''
+        const turn = Number(hit?.turn)
+        if (sessionId === '' || !Number.isFinite(turn) || turn <= 0) return Promise.resolve(false)
+        store.set({ status: 'running', sessionId, turn, message: '', retries: 0 })
+        return Promise.resolve()
+          .then(function () { return deps.jump(turn, { sessionId, ...options }) })
+          .then(function (ok) {
+            if (ok) {
+              store.set({ status: 'idle', message: '' })
+            } else {
+              markFailed(sessionId, turn, '目标轮次未在 15 秒内加载出来', 0)
+            }
+            return ok
+          })
+          .catch(function (error) {
+            console.warn('[dsh-search-jump] 跳转异常：', error)
+            markFailed(sessionId, turn, error instanceof Error ? error.message : String(error), 0)
+            return false
+          })
+      }
+
+      /** 重试上一次失败；会先重新打开目标会话。 */
+      function retry () {
+        const state = store.get()
+        if (state.status !== 'failed' || state.sessionId === '' || !(state.turn > 0)) return false
+        const retries = (state.retries ?? 0) + 1
+        try { deps.closePanel() } catch (error) { /* 已内部处理 */ }
+        let opened = false
+        try { opened = deps.openSession(state.sessionId) } catch (error) { opened = false }
+        if (!opened) {
+          markFailed(state.sessionId, state.turn, '目标会话已不可打开', retries)
+          return false
+        }
+        store.set({ status: 'running', message: '', retries })
+        Promise.resolve()
+          .then(function () { return deps.jump(state.turn, { sessionId: state.sessionId }) })
+          .then(function (ok) {
+            if (ok) store.set({ status: 'idle', message: '' })
+            else markFailed(state.sessionId, state.turn, '重试后目标轮次仍未加载', retries)
+          })
+          .catch(function (error) {
+            console.warn('[dsh-search-jump] 重试跳转异常：', error)
+            markFailed(state.sessionId, state.turn, error instanceof Error ? error.message : String(error), retries)
+          })
+        return true
+      }
+
+      return { run, retry }
+    }
+
+    /** shell.overlay 里的失败提示：可点击重试 / 关闭，不阻塞页面。 */
+    function JumpNotice (props) {
+      const state = useJumpState()
+      if (state.status !== 'failed') return null
+      return React.createElement('div', { className: 'dsj-toast', role: 'alert' },
+        React.createElement('span', { className: 'dsj-toast-text' },
+          '跳到第 ' + state.turn + ' 轮失败：' + state.message),
+        React.createElement('button', {
+          type: 'button',
+          className: 'dsj-retry-btn',
+          onClick: function () { props.onRetry?.() },
+        }, '重试'),
+        React.createElement('button', {
+          type: 'button',
+          className: 'dsj-retry-btn',
+          onClick: function () { props.onDismiss?.() },
+        }, '关闭'),
+      )
+    }
+
+    /* -------------------------------------------------------------- 插件入口 */
+
+    /** 关闭全局面板，回到会话视图。layout 服务缺失时静默。 */
+    function makeClosePanel (ctx) {
+      return function closePanel () {
+        try {
+          const layout = ctx.get('layout')
+          if (layout !== null && typeof layout === 'object' && typeof layout.selectPanel === 'function') {
+            layout.selectPanel(null)
+          }
+        } catch (error) {
+          console.warn('[dsh-search-jump] 关闭搜索面板失败：', error)
+        }
+      }
+    }
+
+    /** 打开会话：优先 uiWorkspace.openSession，回退 sessions.open。 */
+    function makeOpenSession (ctx) {
+      return function openSession (sessionId) {
+        try {
+          const workspace = ctx.get('uiWorkspace')
+          if (workspace !== null && typeof workspace === 'object' && typeof workspace.openSession === 'function') {
+            workspace.openSession(sessionId)
+            return true
+          }
+        } catch (error) {
+          console.warn('[dsh-search-jump] uiWorkspace.openSession 失败：', error)
+        }
+        try {
+          const sessions = ctx.get('sessions')
+          if (sessions !== null && typeof sessions === 'object' && typeof sessions.open === 'function') {
+            sessions.open(sessionId)
+            return true
+          }
+        } catch (error) {
+          console.warn('[dsh-search-jump] sessions.open 失败：', error)
+        }
+        console.warn('[dsh-search-jump] 找不到可用的会话导航服务（uiWorkspace.openSession / sessions.open）。')
+        return false
+      }
+    }
+
+    /**
+     * 客户端插件主体。
+     * @param {import('@deepseek-ai/cordis').Context} ctx
+     */
+    function apply (ctx) {
+      const slots = ctx.get('slots')
+      if (slots === undefined || slots === null || typeof slots.inject !== 'function') {
+        console.warn('[dsh-search-jump] 缺少 slots 服务，侧栏与主面板都无法注册。')
+        return
+      }
+
+      try {
+        ctx.effect(function () { return injectStyles() }, 'dsh-search-jump: styles')
+      } catch (error) {
+        console.warn('[dsh-search-jump] 注入样式 effect 失败：', error)
+      }
+
+      const closePanel = makeClosePanel(ctx)
+      const openSession = makeOpenSession(ctx)
+      const jumpController = createJumpController({
+        jump: jumpToTurn,
+        openSession,
+        closePanel,
+        store: jumpStore,
+      })
+
+      /** 点结果：关面板 → 开会话 → 跳到轮次；标题命中只打开会话。 */
+      const openHit = function (hit) {
+        if (hit === null || typeof hit !== 'object') return
+        const sessionId = typeof hit.sessionId === 'string' ? hit.sessionId : ''
+        if (sessionId === '') return
+        try { closePanel() } catch (error) { /* 已内部处理 */ }
+        const opened = openSession(sessionId)
+        if (!opened) return
+        const turn = Number(hit.turn)
+        if (Number.isFinite(turn) && turn > 0) {
+          jumpController.run(hit)
+        } else {
+          jumpStore.set({ status: 'idle', sessionId: '', turn: 0, message: '', retries: 0 })
+        }
+      }
+
+      try {
+        ctx.effect(function () {
+          let rowOff
+          let pageOff
+          let noticeOff
+          try {
+            rowOff = slots.inject('sidebar.panellist', function () {
+              return slots.register({
+                name: 'sidebar.panellist',
+                id: PLUGIN_ID,
+                order: 7,
+                label: '搜索跳转',
+              }, function () { return React.createElement(SearchIcon, null) })
+            }, 'dsh-search-jump: sidebar row')
+          } catch (error) {
+            console.warn('[dsh-search-jump] 注册侧栏行失败：', error)
+          }
+          try {
+            pageOff = slots.inject('main', function () {
+              return slots.register({
+                name: 'main',
+                key: PLUGIN_ID,
+              }, function () {
+                return React.createElement(SearchPage, {
+                  onClose: closePanel,
+                  onOpenHit: openHit,
+                  onRetryJump: jumpController.retry,
+                })
+              })
+            }, 'dsh-search-jump: main page')
+          } catch (error) {
+            console.warn('[dsh-search-jump] 注册主面板失败：', error)
+          }
+          try {
+            noticeOff = slots.inject('shell.overlay', function () {
+              return slots.register({
+                name: 'shell.overlay',
+                id: PLUGIN_ID,
+                order: 100,
+                label: '搜索跳转提示',
+              }, function () {
+                return React.createElement(JumpNotice, {
+                  onRetry: jumpController.retry,
+                  onDismiss: function () {
+                    jumpStore.set({ status: 'idle', message: '' })
+                  },
+                })
+              })
+            }, 'dsh-search-jump: jump notice')
+          } catch (error) {
+            console.warn('[dsh-search-jump] 注册跳转提示失败：', error)
+          }
+          return function () {
+            try { if (typeof noticeOff === 'function') noticeOff() } catch (error) { /* 忽略 */ }
+            try { if (typeof pageOff === 'function') pageOff() } catch (error) { /* 忽略 */ }
+            try { if (typeof rowOff === 'function') rowOff() } catch (error) { /* 忽略 */ }
+          }
+        }, 'dsh-search-jump: slots')
+      } catch (error) {
+        console.warn('[dsh-search-jump] 注册 slots effect 失败：', error)
+      }
+    }
+
+    return {
+      name: PLUGIN_ID,
+      // slots 用于注册 UI；uiWorkspace 用于点击结果打开会话。
+      inject: ['slots', 'uiWorkspace'],
+      apply: apply,
+      // 仅给 scripts/check.mjs 做算法冒烟，不参与 DSH 生命周期。
+      __test: {
+        jumpToTurn: jumpToTurn,
+        findTurnRow: findTurnRow,
+        isTargetSession: isTargetSession,
+        jumpIntervalFor: jumpIntervalFor,
+        flash: flash,
+        jumpStore: jumpStore,
+        createJumpController: createJumpController,
+        JumpNotice: JumpNotice,
+        groupsFromResponse: groupsFromResponse,
+        scopeOptions: SCOPE_OPTIONS,
+        SearchPage: SearchPage,
+      },
+    }
+  },
+})

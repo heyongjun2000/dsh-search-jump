@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+jobs:
+  check:
+    name: node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      # 本包零依赖，不需要 install 步骤
+      - name: 语法检查 · host
+        run: node --check lib/index.js
+
+      - name: 语法检查 · client
+        run: node --check client.js
+
+      - name: 自检用例
+        run: node scripts/check.mjs
+
+      - name: 发布前清单检查
+        run: node scripts/prepack-check.mjs

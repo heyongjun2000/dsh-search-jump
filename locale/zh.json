@@ -1,0 +1,41 @@
+{
+  "meta": {
+    "title": "搜索跳转",
+    "description": "跨会话全文搜索；点击结果打开会话并自动跳到命中的那一轮。"
+  },
+  "ui": {
+    "app.title": "搜索跳转",
+    "app.subtitle": "跨会话全文搜索；点击结果打开会话并自动滚到命中的那一轮。",
+    "search.placeholder": "搜索所有会话的对话内容…",
+    "search.action": "搜索",
+    "search.clear": "清空",
+    "search.scopeLabel": "搜索范围",
+    "scope.dialog": "对话",
+    "scope.title": "标题",
+    "scope.all": "全部",
+    "status.searching": "搜索中…",
+    "status.done": "共 {count} 条结果 / {sessions} 个会话（每会话最多 {perSession} 条）",
+    "status.idle": "输入关键词后回车；当前范围：{scope}",
+    "status.error": "搜索失败：{error}",
+    "empty.dialog": "没有找到含「{query}」的对话。",
+    "empty.title": "没有标题包含「{query}」的会话。",
+    "empty.all": "没有找到含「{query}」的对话或工具结果。",
+    "role.user": "我",
+    "role.assistant": "助手",
+    "role.title": "标题",
+    "role.tool": "工具",
+    "role.event": "事件",
+    "badge.turn": "第 {turn} 轮",
+    "badge.title": "标题命中",
+    "badge.unknown": "轮次未知",
+    "group.count": "{count} 条",
+    "retry.banner": "跳到第 {turn} 轮失败：{message}",
+    "retry.action": "重试",
+    "retry.dismiss": "关闭",
+    "error.timeout": "目标轮次未在 15 秒内加载出来",
+    "error.retryTimeout": "重试后目标轮次仍未加载",
+    "error.sessionUnavailable": "目标会话已不可打开",
+    "session.untitled": "未命名会话",
+    "session.untitledWithId": "未命名会话 · {id}"
+  }
+}

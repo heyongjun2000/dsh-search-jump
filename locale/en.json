@@ -1,0 +1,41 @@
+{
+  "meta": {
+    "title": "Search & jump",
+    "description": "Full-text search across sessions; click a hit to open the session and jump to the matching turn."
+  },
+  "ui": {
+    "app.title": "Search & jump",
+    "app.subtitle": "Full-text search across sessions; click a hit to open the session and scroll to the matching turn.",
+    "search.placeholder": "Search messages in all sessions…",
+    "search.action": "Search",
+    "search.clear": "Clear",
+    "search.scopeLabel": "Search scope",
+    "scope.dialog": "Messages",
+    "scope.title": "Titles",
+    "scope.all": "All",
+    "status.searching": "Searching…",
+    "status.done": "{count} result(s) in {sessions} session(s) (up to {perSession} per session)",
+    "status.idle": "Type a keyword and press Enter; scope: {scope}",
+    "status.error": "Search failed: {error}",
+    "empty.dialog": "No message contains \"{query}\".",
+    "empty.title": "No session title contains \"{query}\".",
+    "empty.all": "No message or tool result contains \"{query}\".",
+    "role.user": "Me",
+    "role.assistant": "Assistant",
+    "role.title": "Title",
+    "role.tool": "Tool",
+    "role.event": "Event",
+    "badge.turn": "Turn {turn}",
+    "badge.title": "Title match",
+    "badge.unknown": "Turn unknown",
+    "group.count": "{count} hit(s)",
+    "retry.banner": "Failed to jump to turn {turn}: {message}",
+    "retry.action": "Retry",
+    "retry.dismiss": "Dismiss",
+    "error.timeout": "The target turn did not load within 15 seconds",
+    "error.retryTimeout": "The target turn still did not load after retry",
+    "error.sessionUnavailable": "The target session can no longer be opened",
+    "session.untitled": "Untitled session",
+    "session.untitledWithId": "Untitled session · {id}"
+  }
+}
