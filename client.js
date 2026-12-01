@@ -906,7 +906,7 @@ window.__ModuleLoader__.load({
           jumpState.status === 'failed'
             ? React.createElement('div', { className: 'dsj-retry-banner', role: 'alert' },
               React.createElement('span', { className: 'dsj-retry-text' },
-                '跳到第 ' + jumpState.turn + ' 轮失败：' + jumpState.message),
+                '第 ' + jumpState.turn + ' 轮定位提示：' + jumpState.message),
               React.createElement('button', {
                 type: 'button',
                 className: 'dsj-retry-btn',
@@ -998,17 +998,27 @@ window.__ModuleLoader__.load({
       return null
     }
 
-    /** 在当前滚动容器里找目标轮次的一个可见节点。 */
+    function normalizePassageText (text) {
+      return String(text ?? '').normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim()
+    }
+
+    /** 在已渲染正文中定位，容忍换行和全半角差异。 */
     function matchingPassage (row, hit) {
-      const needle = String(hit?.query || '').trim().toLowerCase()
+      const needle = normalizePassageText(hit?.query)
       if (!needle) return row
       const kind = row.getAttribute?.('data-chat-flow-kind')
-      if (['assistant', 'user', 'tool'].includes(kind) && hit.role && kind !== hit.role) return null
-      // Prefer the paragraph rather than centering a long answer container.
-      const content = el => String(el.innerText ?? '').toLowerCase()
-      const candidates = Array.from(row.querySelectorAll?.('p,li,pre,td,blockquote,h1,h2,h3,h4') || []).filter(el => el.getClientRects().length && content(el).includes(needle))
-      const parts = String(hit.snippet || '').toLowerCase().split(/…|\.\.\./).map(s => s.trim()).filter(s => s.includes(needle))
-      return candidates.find(el => parts.some(s => content(el).includes(s))) || candidates[0] || (content(row).includes(needle) ? row : null)
+      if (['assistant', 'user', 'tool'].includes(kind) && hit.role && kind !== hit.role &&
+        !(kind === 'tool' && hit.role.startsWith('tool/'))) return null
+
+      const parts = String(hit.snippet ?? '').split(/…|\.\.\./).map(normalizePassageText)
+        .filter(part => part.includes(needle))
+      const candidates = Array.from(row.querySelectorAll?.('p,li,pre,td,blockquote,h1,h2,h3,h4') ?? [])
+        .filter(element => element.getClientRects().length > 0)
+        .map(element => ({ element, text: normalizePassageText(element.innerText) }))
+        .filter(candidate => candidate.text.includes(needle))
+      return candidates.find(candidate => parts.some(part => candidate.text.includes(part)))?.element
+        ?? candidates[0]?.element
+        ?? (normalizePassageText(row.innerText).includes(needle) ? row : null)
     }
 
     function findTurnRow (scroller, turn, hit) {
@@ -1728,7 +1738,7 @@ window.__ModuleLoader__.load({
               markFailed(
                 state.sessionId,
                 state.turn,
-                '重试后仍未跳转到目标轮次：' + failureReason('未找到轮次轨道 / 目标轮次未加载'),
+                '重试结果：' + failureReason('未找到轮次轨道 / 目标轮次未加载'),
                 retries,
               )
             }
@@ -1749,7 +1759,7 @@ window.__ModuleLoader__.load({
       if (state.status !== 'failed') return null
       return React.createElement('div', { className: 'dsj-toast', role: 'alert' },
         React.createElement('span', { className: 'dsj-toast-text' },
-          '跳到第 ' + state.turn + ' 轮失败：' + state.message),
+          '第 ' + state.turn + ' 轮定位提示：' + state.message),
         React.createElement('button', {
           type: 'button',
           className: 'dsj-retry-btn',

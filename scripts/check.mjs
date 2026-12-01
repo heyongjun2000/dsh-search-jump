@@ -233,7 +233,9 @@ async function runHostChecks () {
         })
       },
       async listEvents (sessionId) {
-        return (state.starts[sessionId] ?? []).map((seq) => ({ seq, type: 'turn/start' }))
+        return (state.starts[sessionId] ?? []).map((entry) => typeof entry === 'number'
+          ? { seq: entry, type: 'turn/start' }
+          : { seq: entry.seq, type: 'turn/start', data: { turn: entry.turn } })
       },
       async listSessions () {
         state.calls.lists += 1
@@ -965,6 +967,12 @@ async function runHostChecks () {
   )
   check(flatHits[0]?.time === 3000 && flatHits[29]?.time === 100, 'flat 从最新 3000 排到最旧 100')
 
+  state.starts['f-c'] = [{ seq: 0, turn: 68 }, { seq: 10, turn: 69 }]
+  const refreshedTurns = await call('/search-jump/api/search?q=alpha&pageSize=100')
+  check(refreshedTurns.json?.hits?.find(hit => hit.sessionId === 'f-c' && hit.eventSeq === 10)?.turn === 69,
+    '重复查询仍读取当前轮次边界，并使用记录中的真实轮次号')
+  setFlatScenario()
+
   // —— 分页切片：30 条分 3 页，不重不漏 ——
   setFlatScenario()
   const flatPages = await drain('/search-jump/api/search?q=alpha&pageSize=10&maxHits=2000&maxSessions=300')
@@ -1499,6 +1507,8 @@ async function runClientChecks () {
     sandbox.document = domPassage.document
     check(await jump(3, { initialDelayMs: 0, hit: { query: '搜索词' } }), '跳转到包含原词的段落')
     check(paragraph.scrollCalls === 1 && domPassage.rowNode.scrollCalls === 0, '长消息定位到段落而非整轮')
+    paragraph.innerText = 'ＡＢＣ\n   搜索词'
+    check(await jump(3, { initialDelayMs: 0, hit: { query: 'abc 搜索词' } }), '允许显示文本换行及全半角差异')
     check(!await jump(3, { initialDelayMs: 0, hit: { query: '另一词' } }), '轮次已加载但没有原词时不报告成功')
     check(test.lastJumpFailure().includes('可见正文中未找到原词'), '缺少可见原词时提示实际落点')
 
