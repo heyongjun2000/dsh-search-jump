@@ -10,6 +10,9 @@
 
 - **时间线（flat）视图永远显示空列表**：命中级分页把结果存进 latHits，但渲染分支只读 groups，因此 v0.5.0 的默认视图搜索后什么都看不到。
 - 空状态判定同步改为按当前视图取数量（lat 看 latHits.length，grouped 看 groups.length）。
+- **点击结果不跳转**：原实现先关面板再打开会话，而 DSH 的导航会取消「晚到的提交」，导致会话被自己取消。改为先 openSession（它本身会切换主视图），失败才关面板。
+- **滚动容器兜底**：找不到 [data-conversation-scroll] 时，从任意消息行向上寻找可滚动祖先。
+- 新增 window.__DSJ_DEBUG__ = true 诊断日志（每次跳转尝试打印 scroller/会话标记/行数/scrollTop）。
 
 ## [0.5.0] - 2026-12-01
 

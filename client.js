@@ -964,7 +964,23 @@ window.__ModuleLoader__.load({
 
     function findScroller () {
       if (typeof document === 'undefined' || document === null) return null
-      try { return document.querySelector('[data-conversation-scroll]') } catch (error) { return null }
+      try {
+        const direct = document.querySelector('[data-conversation-scroll]')
+        if (direct !== null) return direct
+      } catch (error) { /* ignore */ }
+      // Fallback: walk up from any message row to its scrollable ancestor.
+      try {
+        const row = document.querySelector('[data-chat-turn]')
+        let node = row === null ? null : row.parentElement
+        while (node !== null && node !== undefined) {
+          const style = window.getComputedStyle(node)
+          const scrollable = (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
+            node.scrollHeight > node.clientHeight + 20
+          if (scrollable) return node
+          node = node.parentElement
+        }
+      } catch (error) { /* ignore */ }
+      return null
     }
 
     /** 在当前滚动容器里找目标轮次的一个可见节点。 */
@@ -1116,6 +1132,21 @@ window.__ModuleLoader__.load({
         if (generation !== jumpGeneration) return false
 
         const scroller = findScroller()
+        if (typeof window !== 'undefined' && window.__DSJ_DEBUG__ === true) {
+          let sessionAttr = null
+          let rows = -1
+          try {
+            sessionAttr = scroller === null ? null : (scroller.closest('[data-conversation-session]') || {}).getAttribute?.('data-conversation-session') ?? null
+            rows = scroller === null ? -1 : scroller.querySelectorAll('[data-chat-turn]').length
+          } catch (error) { /* ignore */ }
+          console.log('[dsh-search-jump] attempt', attempt, {
+            hasScroller: scroller !== null,
+            sessionAttr: sessionAttr,
+            want: targetSessionId,
+            rowCount: rows,
+            scrollTop: scroller === null ? null : scroller.scrollTop,
+          })
+        }
         if (scroller !== null && isTargetSession(scroller, targetSessionId)) {
           const row = findTurnRow(scroller, targetTurn)
           if (row !== null) {
@@ -1302,9 +1333,13 @@ window.__ModuleLoader__.load({
         if (hit === null || typeof hit !== 'object') return
         const sessionId = typeof hit.sessionId === 'string' ? hit.sessionId : ''
         if (sessionId === '') return
-        try { closePanel() } catch (error) { /* 已内部处理 */ }
+        // openSession 自己会替换主视图引用；先关面板会触发一次导航，
+        // 可能把随后的会话打开当成「晚到的提交」取消掉，所以顺序必须是先开会话。
         const opened = openSession(sessionId)
-        if (!opened) return
+        if (!opened) {
+          try { closePanel() } catch (error) { /* ignore */ }
+          return
+        }
         const turn = Number(hit.turn)
         if (Number.isFinite(turn) && turn > 0) {
           jumpController.run(hit)
