@@ -311,7 +311,8 @@ window.__ModuleLoader__.load({
      * 合并新一页分组：同 sessionId 复用组头，命中按“追加到组末尾”合并并去重。
      *
      * v0.4 起 Host 是命中级分页：同一会话的命中会跨多页陆续到达，且每页内部
-     * 已按事件时间升序排列，所以这里只追加、不重排——已经渲染出来的行不会跳动。
+     * 已按事件时间**倒序**排列（越新越靠前），续页只会送来更旧的命中，所以这里
+     * 只追加、不重排——已经渲染出来的行不会跳动。
      */
     function mergeGroups (existing, incoming) {
       const out = (Array.isArray(existing) ? existing : []).map(function (group) {

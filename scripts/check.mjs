@@ -570,8 +570,16 @@ async function runHostChecks () {
   check(hitSeqs.length === 30, '五页合计 30 条命中')
   check(new Set(hitSeqs).size === 30, '五页命中无重复（并集等于全集）')
   check(
-    hitSeqs.join(',') === Array.from({ length: 30 }, (_, index) => index + 1).join(','),
-    '会话内按事件时间/seq 升序（后端返回的是相关度乱序）',
+    hitSeqs.join(',') === Array.from({ length: 30 }, (_, index) => 30 - index).join(','),
+    '会话内按事件时间/seq 倒序（后端返回的是相关度乱序）',
+  )
+  check(
+    hitPages[0].hits.map((hit) => hit.eventSeq).join(',') === '30,29,28,27,26,25',
+    '第一页是更新的 6 条',
+  )
+  check(
+    hitPages.at(-1).hits.map((hit) => hit.eventSeq).join(',') === '6,5,4,3,2,1',
+    '最后一页是更早的 6 条',
   )
   check(hitPages.every((page) => page?.hits?.length === 6), '每页正好 6 条命中')
   check(hitPages.at(-1)?.hasMore === false && hitPages.at(-1)?.nextCursor === null, '最后一页 hasMore=false')
@@ -588,7 +596,7 @@ async function runHostChecks () {
   // —— cursor 结构：版本 / 签名 / 锚点 / 会话内偏移 ——
   const decodeOf = (text) => JSON.parse(Buffer.from(text, 'base64url').toString('utf8'))
   const hitCursor = decodeOf(hitPages[0].nextCursor)
-  check(hitCursor.v === 2, 'cursor 版本 = 2（v0.4 命中级）')
+  check(hitCursor.v === 3, 'cursor 版本 = 3（v0.4.1 倒序偏移）')
   check(typeof hitCursor.sig === 'string' && hitCursor.sig.includes('"hit"'), 'cursor 记录查询签名')
   check(hitCursor.anchor?.id === 'h-big', 'cursor 锚点 = 当前会话')
   check(
@@ -600,16 +608,16 @@ async function runHostChecks () {
   const sigCursor = encodeURIComponent(hitPages[0].nextCursor)
   const sigQuery = await call('/search-jump/api/search?q=other&pageSize=6&perSession=20&cursor=' + sigCursor)
   check(
-    sigQuery.json?.cursorReset === true && sigQuery.json?.hits?.[0]?.eventSeq === 1,
+    sigQuery.json?.cursorReset === true && sigQuery.json?.hits?.[0]?.eventSeq === 30,
     '查询词变化 → cursorReset 并回到首屏',
   )
   const sigPage = await call('/search-jump/api/search?q=hit&pageSize=7&perSession=20&cursor=' + sigCursor)
   check(
-    sigPage.json?.cursorReset === true && sigPage.json?.hits?.[0]?.eventSeq === 1,
+    sigPage.json?.cursorReset === true && sigPage.json?.hits?.[0]?.eventSeq === 30,
     'pageSize 变化 → 重置到首屏',
   )
   const sigPer = await call('/search-jump/api/search?q=hit&pageSize=6&perSession=21&cursor=' + sigCursor)
-  check(sigPer.json?.cursorReset === true && sigPer.json?.hits?.[0]?.eventSeq === 1, 'perSession 变化 → 重置到首屏')
+  check(sigPer.json?.cursorReset === true && sigPer.json?.hits?.[0]?.eventSeq === 30, 'perSession 变化 → 重置到首屏')
   const sigScope = await call('/search-jump/api/search?q=hit&pageSize=6&perSession=20&scope=all&cursor=' + sigCursor)
   check(sigScope.json?.cursorReset === true, 'scope 变化 → 重置')
   const sigRelevance = await call('/search-jump/api/search?q=hit&sort=relevance&cursor=' + sigCursor)
@@ -619,7 +627,7 @@ async function runHostChecks () {
   )
   const sigBroken = await call('/search-jump/api/search?q=hit&pageSize=6&perSession=20&cursor=not-a-cursor')
   check(sigBroken.json?.cursorReset === true && sigBroken.json?.ok === true, '非法 cursor 安全重置')
-  check(sigBroken.json?.hits?.[0]?.eventSeq === 1, '非法 cursor 从第一页开始')
+  check(sigBroken.json?.hits?.[0]?.eventSeq === 30, '非法 cursor 从第一页开始')
 
   // —— LRU：同参重放不重复查，会话修订变化才失效 ——
   setHitScenario()
@@ -693,15 +701,71 @@ async function runHostChecks () {
   )
   check(
     crossPages.every((page) => (page?.groups ?? []).every((group) => (
-      group.hits.every((hit, index) => index === 0 || (hit.time >= group.hits[index - 1].time))
+      group.hits.every((hit, index) => index === 0 || (hit.time < group.hits[index - 1].time))
     ))),
-    '组内按事件时间升序',
+    '组内按事件时间倒序',
   )
   check(
     crossPages.flatMap((page) => (page?.groups ?? []).map((group) => group.sessionId)).join(',') ===
       'c-a,c-b,c-a,c-b,c-a,c-b,c-c',
     '同一会话的后续命中追加在原组之后，不重复组头',
   )
+
+  // —— 跨页续拉后：每个会话的命中按“到达顺序”拼接仍严格时间倒序 ——
+  const perSessionArrival = new Map()
+  for (const page of crossPages) {
+    for (const group of page?.groups ?? []) {
+      const list = perSessionArrival.get(group.sessionId) ?? []
+      for (const hit of group.hits) list.push(hit)
+      perSessionArrival.set(group.sessionId, list)
+    }
+  }
+  const strictlyNewestFirst = (hits) => hits.every((hit, index) => index === 0 || (
+    hit.time < hits[index - 1].time ||
+    (hit.time === hits[index - 1].time && hit.eventSeq < hits[index - 1].eventSeq)
+  ))
+  check(
+    [...perSessionArrival.values()].every(strictlyNewestFirst),
+    '跨页续拉后每个会话仍严格时间倒序（含同 time 按 seq 倒序）',
+  )
+  check(
+    perSessionArrival.get('c-a')?.map((hit) => hit.eventSeq).join(',') === '5,4,3,2,1',
+    '跨页拼接后 c-a 为 5,4,3,2,1（新→旧）',
+  )
+  check(
+    perSessionArrival.get('c-b')?.map((hit) => hit.eventSeq).join(',') === '3,2,1',
+    '跨页拼接后 c-b 为 3,2,1（新→旧）',
+  )
+  check(
+    crossPages[0].hits.map((hit) => hit.sessionId + '#' + hit.eventSeq).join(',') === 'c-a#5,c-a#4,c-b#3',
+    '首屏先给每个会话最新的命中',
+  )
+
+  // —— 同一时间戳：按 seq 倒序，跨页仍有序 ——
+  state.records = [makeRecord('tie', 'C:/tie', 10)]
+  state.updatedAt = { tie: 900 }
+  state.events = {
+    tie: [
+      makeEvent(1, 'user/message', 'tie 1', 1000),
+      makeEvent(2, 'assistant/message', 'tie 2', 2000),
+      makeEvent(3, 'user/message', 'tie 3', 2000),
+      makeEvent(4, 'assistant/message', 'tie 4', 500),
+    ],
+  }
+  state.starts = { tie: [0] }
+  state.titles = { tie: { title: 'Tie session', eventSeq: 5, updatedAt: 900 } }
+  state.candidates = []
+  state.liveSessions.clear()
+  state.failSearchSessions = false
+  state.failEventSessions.clear()
+  state.ignoreEventLimit = false
+  state.maxEventLimit = 100
+  resetCalls()
+  host.__test.clearCaches()
+  const tiePages = await drain('/search-jump/api/search?q=tie&pageSize=2&perSession=2&scanLimit=10')
+  const tieSeqs = seqsOf(tiePages)
+  check(tieSeqs.join(',') === '3,2,1,4', '同一 time 按 seq 倒序，整体仍为新→旧')
+  check(tiePages.length === 2 && tiePages[0].hits.length === 2, '同时间戳场景分 2 页、每页 2 条')
 
   // —— 会话删除：锚点会话消失后跳到更旧的会话，不报错不重复 ——
   setCrossScenario()
@@ -831,7 +895,7 @@ async function runHostChecks () {
   section('Host · health / 跨站防护')
   const health = await call('/search-jump/api/health')
   check(health.json?.ok === true && health.json?.service === 'dsh-search-jump', 'health 可用')
-  check(health.json?.version === '0.4.0', 'health 版本 = 0.4.0')
+  check(health.json?.version === '0.4.1', 'health 版本 = 0.4.1')
   check(health.json?.defaultSort === 'time', 'health defaultSort=time')
   check(
     health.json?.defaultPageSize === 25 && health.json?.defaultPerSession === 20,
@@ -1226,7 +1290,7 @@ async function main () {
   section('Package')
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
   check(pkg.name === 'dsh-search-jump', 'package name = dsh-search-jump')
-  check(pkg.version === '0.4.0', 'package version = 0.4.0')
+  check(pkg.version === '0.4.1', 'package version = 0.4.1')
   check(pkg.type === 'module', 'package type = module')
   check(pkg.license === 'MIT', 'package license = MIT')
   check(pkg.main === './lib/index.js', 'package main 指向 lib/index.js')

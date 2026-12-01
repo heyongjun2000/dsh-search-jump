@@ -1,9 +1,9 @@
 # dsh-search-jump
 
-DSH Web 客户端的**跨会话全文搜索 + 点击结果跳到会话对应轮次**插件（v0.4.0，零依赖、零构建）。
+DSH Web 客户端的**跨会话全文搜索 + 点击结果跳到会话对应轮次**插件（v0.4.1，零依赖、零构建）。
 
 - 左侧栏「搜索跳转」入口，打开占满主栏的搜索页；
-- **默认按时间序**：会话按最近活动时间（`updatedAt`）倒序，组内命中按事件时间/`seq` 升序；
+- **默认按时间序（倒序）**：会话按最近活动时间（`updatedAt`）倒序，会话内命中按事件时间倒序（同时间按 `seq` 倒序）——**整个列表越新越靠前，往下滑看到的是更早的命中**；
 - **命中级分页**：`pageSize` 数的是**命中条数**（默认 25），一页可跨多个会话；滑到底不断加载，直到「没有更多了」——**不重不漏**；
 - 每个会话在**单次请求**内最多返回 `perSession` 条（默认 20），剩余命中由下一页继续，不再像 v0.3 那样被永久截断丢弃；
 - 滑到底自动加载（`IntersectionObserver` + 不透明 `cursor`），底部有「正在加载…」「没有更多了」「加载失败：重试」「继续搜索」四种状态；
@@ -14,7 +14,7 @@ DSH Web 客户端的**跨会话全文搜索 + 点击结果跳到会话对应轮�
 
 | 文件 | 作用 |
 |---|---|
-| [package.json](package.json) | 插件清单：`version 0.4.0`、`dsh.bundle.patch`、`dsh.client`、ESM 入口与 `engines` |
+| [package.json](package.json) | 插件清单：`version 0.4.1`、`dsh.bundle.patch`、`dsh.client`、ESM 入口与 `engines` |
 | [cordis.patch.yml](cordis.patch.yml) | bundle 层补丁：向 profile 插入 `id: search-jump` 一行 |
 | [lib/index.js](lib/index.js) | Host：`/search-jump/api/*`、命中级分页/cursor、单会话命中 LRU、相关度回归、scope/perSession、标题与轮次、跨站防护 |
 | [client.js](client.js) | 浏览器半边：侧栏行 + `main` 整页 + `shell.overlay` 失败提示；scope 切换、分组无限滚动、追加合并、跳转算法 |
@@ -63,14 +63,15 @@ DSH Web 客户端的**跨会话全文搜索 + 点击结果跳到会话对应轮�
    - **全部**：对话 + `tool/*` 事件。
 3. 输入关键词，回车或点「搜索」（250ms 防抖）。
 4. 结果按会话分组：组头显示「共 N 条命中」，随滚动加载增长；点对话命中会打开会话并跳到对应轮次，标题命中只打开会话。
+   整体按时间倒序：越新的命中越靠前，**往下滑看到的是更早的命中**。
 5. 结果底部：
-   - 向下滚动时 sentinel 进入视野 → 自动加载下一页命中；
+   - 向下滚动时 sentinel 进入视野 → 自动加载下一页命中（更早的命中）；
    - 加载中显示「正在加载…」；
    - 没有更多显示「没有更多了」；
    - 失败显示「加载失败：…」+「重试」；
    - 连续 3 个空页后自动续拉暂停，显示「继续搜索」按钮（避免无命中时空转）。
 6. 切换范围或改关键词会立即取消在途请求并清空列表；分页请求使用 `AbortController`。
-7. 组内没有「显示更多」按钮：一个会话的命中会随滚动陆续追加到该组末尾。
+7. 组内没有「显示更多」按钮：一个会话更旧的命中会随滚动陆续追加到该组末尾。
 
 ## 接口
 
@@ -113,7 +114,7 @@ Host 只注册**同源 GET**，客户端从渲染进程 `fetch` 相对路径（�
       "bestTime": 1760000000200,
       "updatedAt": 1760000000200,
       "hitTotal": 30,
-      "hits": [ /* 20 条命中，按事件时间升序 */ ]
+      "hits": [ /* 最新的 20 条命中，按事件时间倒序（新→旧） */ ]
     },
     {
       "sessionId": "session-b",
@@ -135,7 +136,7 @@ Host 只注册**同源 GET**，客户端从渲染进程 `fetch` 相对路径（�
 }
 ```
 
-下一页把 `nextCursor` 原样放进 `cursor`，同一会话的**剩余命中**会追加返回：
+下一页把 `nextCursor` 原样放进 `cursor`，同一会话**更旧的剩余命中**会追加返回：
 
 ```json
 {
@@ -147,9 +148,9 @@ Host 只注册**同源 GET**，客户端从渲染进程 `fetch` 相对路径（�
   "perSession": 20,
   "total": 25,
   "groups": [
-    { "sessionId": "session-a", "hitTotal": 30, "hits": [ /* 第 21–30 条（本会话剩余全部） */ ] },
-    { "sessionId": "session-b", "hitTotal": 8, "hits": [ /* 第 6–8 条 */ ] },
-    { "sessionId": "session-c", "hits": [ /* 前 12 条 */ ] }
+    { "sessionId": "session-a", "hitTotal": 30, "hits": [ /* 更早的 10 条（倒序第 21–30 条） */ ] },
+    { "sessionId": "session-b", "hitTotal": 8, "hits": [ /* 更早的 3 条（倒序第 6–8 条） */ ] },
+    { "sessionId": "session-c", "hits": [ /* 最新的 12 条 */ ] }
   ],
   "hits": [ /* 10 + 3 + 12 = 25 条 */ ],
   "nextCursor": "eyJ2IjoyLCJzaWciOi…",
@@ -174,24 +175,28 @@ Host 只注册**同源 GET**，客户端从渲染进程 `fetch` 相对路径（�
 - `pageSize` 数的是**命中条数**，不是会话分组数；`total` 是本页命中条数。
 - 一页可以跨多个会话，也可以只取到某个会话的前 K 条（`K ≤ perSession`）。
 - `perSession` 只限制**本次请求内**单会话的占比；该会话没返回完的命中由下一页继续，**不会被丢弃**。
-- 会话间按 `updatedAt` 倒序（同时间按 `id` 升序）；会话内按事件时间 / `seq` 升序。
+- **排序（时间序）**：会话之间按 `updatedAt` 倒序；会话内部按命中时间倒序（同 `time` 按 `seq` 倒序）。
+  也就是整个列表“越新越靠前”，**往下滑拿到的是更早的命中**。
+- 因此第一页给每个会话的是它**最新**的一批命中；同一会话更旧的命中在后续页里**追加到该组末尾**。
 - `updatedAt` 取会话的 `sessionListMetadata.lastPromptAt`（live 投影优先，冷会话读 projection cache），都没有时退回 `header.createdAt`，与 sidebar 会话列表口径一致。
 - 单次最多扫描 `scanLimit` 个会话、最多遍历 `maxEvents` 条命中；触顶时返回已有结果 + 新的 `nextCursor`，客户端自动续拉。
 - `hasMore:false` / `nextCursor:null` 表示到底。
 
 **不变式**：对同一组 `q`/`scope`/`sort`/`pageSize`/`perSession`，反复跟随 `nextCursor` 直到 `hasMore:false`，
-拿到的是全部命中，不重不漏（`scripts/check.mjs` 用「单会话 30 条命中分 5 页」断言并集等于全集且无重复）。
+拿到的是全部命中，不重不漏（`scripts/check.mjs` 用「单会话 30 条命中分 5 页」断言并集等于全集且无重复、
+并且跨页拼接后仍严格时间倒序）。
 
 ### cursor 失效与重置
 
 `cursor` 是 base64url 编码的不透明 JSON，记录**查询签名** + **锚点会话**（`id` / `updatedAt` / 列表下标）+
-**该会话内已返回的命中偏移**。客户端**不要解析**。
+**该会话内已返回的命中偏移**（偏移是**倒序**列表的下标：已经给出最新的若干条，续页从更旧的继续）。
+客户端**不要解析**。
 
-cursor 版本为 2：
+cursor 版本为 3（v0.4.1 把会话内偏移改成了**倒序**下标，旧版本 cursor 会因版本不符被重置）：
 
 ```json
 {
-  "v": 2,
+  "v": 3,
   "sig": "[\"time\",\"关键\",\"dialog\",25,20]",
   "anchor": { "id": "session-a", "updatedAt": 1760000000200, "index": 0 },
   "pending": [["session-a", 20], ["session-b", 5]]
@@ -211,7 +216,7 @@ cursor 版本为 2：
 {
   "ok": true,
   "service": "dsh-search-jump",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "sessionQuery": true,
   "scopes": ["dialog", "title", "all"],
   "sorts": ["time", "relevance"],
@@ -231,7 +236,7 @@ cursor 版本为 2：
 ## 实现要点
 
 - **命中级分页**：`listSessions()` 拿全量 header → 按 `updatedAt` 倒序 → 游标定位锚点 → 从锚点起逐会话取命中列表 → 每会话切 `perSession` 条、直到凑满 `pageSize` 条 → 剩下的会话/偏移写进下一个 cursor。
-- **顺序一致的追加**：`searchEvents` 返回的是**相关度**顺序（`match_count`、`document_length`、`time DESC`、`seq DESC`），所以先把该会话的整份命中列表读全、按 (time, seq) 升序排好，再按偏移切片。这样续页命中一定排在组尾，客户端只需 append。
+- **顺序一致的追加**：`searchEvents` 返回的是**相关度**顺序（`match_count`、`document_length`、`time DESC`、`seq DESC`），所以先把该会话的整份命中列表读全、按 (time desc, seq desc) 排好，再按偏移切片。这样第一页是每个会话最新的命中、续页是更旧的命中，客户端只需 append 就保持“越往下越旧”。
 - **单会话命中 LRU**：键是 `sessionId`，值是整份命中列表 + 会话修订指纹（`updatedAt`/`createdAt`/live 序号）+ TTL 10 分钟，容量 200；同一会话跨页/跨请求不再重复 `searchEvents`，会话有新活动时指纹变化自然失效。
 - **读全量**：后端 `searchEvents` 的 `limit` 上限默认 100（`maxLimit`），所以单会话命中列表是用 provider cursor 连续翻页拼出来的；后端 `maxLimit` 更小时自动从 100 降到 20 重试。
 - **事件数保护**：一次请求里累计 `searchEvents` 返回的行数超过 `maxEvents` 就停手，返回已有结果 + `nextCursor`；`scanned`/`scannedEvents` 分别记录扫描会话数与遍历命中数。
@@ -282,6 +287,6 @@ node scripts/check.mjs
 node scripts/prepack-check.mjs
 ```
 
-当前结果：`check.mjs` **235 项通过，0 项失败**；`prepack-check.mjs` **全部检查通过**（纯本地假 ctx / 假 DOM，无网络、无真实 DSH）。
+当前结果：`check.mjs` **244 项通过，0 项失败**；`prepack-check.mjs` **全部检查通过**（纯本地假 ctx / 假 DOM，无网络、无真实 DSH）。
 
 > 环境禁止 Node 子进程用管道捕获 stdio（`spawnSync` 会 EPERM），因此 `check.mjs` 用等价物：Host 走动态 `import()`（ESM 解析），Client 走 `vm.Script`（只解析不执行）。单独 `node --check lib/index.js` 与 `node --check client.js` 也都通过。
