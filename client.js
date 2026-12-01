@@ -31,6 +31,13 @@ window.__ModuleLoader__.load({
       { value: 'all', label: '全部' },
     ]
 
+    /** 结果视图：时间线（不分组，全局时间倒序）/ 分组（按会话）。 */
+    const VIEW_OPTIONS = [
+      { value: 'flat', label: '时间线' },
+      { value: 'grouped', label: '分组' },
+    ]
+    const DEFAULT_VIEW = 'flat'
+
     /** 页面与高亮样式；只注入一次，卸载时移除。 */
     const STYLES = [
       '.dsj-page{display:flex;flex-direction:column;height:100%;min-height:0;box-sizing:border-box;padding:calc(var(--dsh-frame-top-clearance,24px) + 12px) clamp(16px,4vw,48px) 40px;overflow:auto;color:var(--dsw-alias-label-primary,inherit)}',
@@ -53,6 +60,12 @@ window.__ModuleLoader__.load({
       '.dsj-scope{height:30px;padding:0 12px;border-radius:999px;border:1px solid color-mix(in srgb,var(--dsw-alias-label-tertiary,#888) 26%,transparent);background:transparent;color:var(--dsw-alias-label-secondary,inherit);font:inherit;font-size:12px;cursor:pointer}',
       '.dsj-scope:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.1))}',
       '.dsj-scope-active{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 55%,transparent);background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 14%,transparent);color:var(--dsw-alias-brand-primary,#4d6bfe)}',
+      '.dsj-views{display:flex;gap:6px;align-items:center;margin-top:8px}',
+      '.dsj-view{height:28px;padding:0 12px;border-radius:999px;border:1px solid color-mix(in srgb,var(--dsw-alias-label-tertiary,#888) 26%,transparent);background:transparent;color:var(--dsw-alias-label-secondary,inherit);font:inherit;font-size:12px;cursor:pointer}',
+      '.dsj-view:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.1))}',
+      '.dsj-view-active{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 55%,transparent);background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 14%,transparent);color:var(--dsw-alias-brand-primary,#4d6bfe)}',
+      '.dsj-flat{display:flex;flex-direction:column;gap:10px}',
+      '.dsj-truncated{margin-top:10px;padding:8px 12px;border-radius:10px;border:1px solid color-mix(in srgb,#d9a441 45%,transparent);background:color-mix(in srgb,#d9a441 12%,transparent);font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,inherit)}',
       '.dsj-status{min-height:18px;margin:10px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#888)}',
       '.dsj-status-error{color:var(--dsw-alias-label-danger,#d33)}',
       '.dsj-retry-banner{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;padding:9px 12px;border-radius:10px;border:1px solid color-mix(in srgb,var(--dsw-alias-label-danger,#d33) 35%,transparent);background:color-mix(in srgb,var(--dsw-alias-label-danger,#d33) 8%,transparent);font-size:12px;line-height:18px}',
@@ -300,6 +313,33 @@ window.__ModuleLoader__.load({
       return found === undefined ? '对话' : found.label
     }
 
+    /** 归一 flat 响应里的命中数组；缺字段的条目直接跳过。 */
+    function hitsFromResponse (body) {
+      const list = Array.isArray(body?.hits) ? body.hits : []
+      return list.filter(function (hit) {
+        return hit !== null && typeof hit === 'object' && typeof hit.sessionId === 'string'
+      })
+    }
+
+    /**
+     * flat 视图追加：按 (sessionId, eventSeq, role) 去重，保持到达顺序。
+     * Host 的 flat 分片本来就是全局时间倒序，所以只 append 即可。
+     */
+    function appendHits (existing, incoming) {
+      const out = Array.isArray(existing) ? existing.slice() : []
+      const seen = new Set(out.map(function (hit) {
+        return String(hit.sessionId) + ':' + String(hit.eventSeq) + ':' + String(hit.role)
+      }))
+      for (const hit of Array.isArray(incoming) ? incoming : []) {
+        if (hit === null || typeof hit !== 'object') continue
+        const key = String(hit.sessionId) + ':' + String(hit.eventSeq) + ':' + String(hit.role)
+        if (seen.has(key)) continue
+        seen.add(key)
+        out.push(hit)
+      }
+      return out
+    }
+
     /** 空结果文案。 */
     function emptyText (scope, query) {
       if (scope === 'title') return '没有标题包含「' + query + '」的会话。'
@@ -399,6 +439,7 @@ window.__ModuleLoader__.load({
       params.set('q', options.text)
       params.set('scope', options.scope)
       params.set('sort', SORT_MODE)
+      params.set('view', options.view ?? DEFAULT_VIEW)
       params.set('perSession', String(PER_SESSION))
       params.set('pageSize', String(PAGE_SIZE))
       params.set('limit', String(SEARCH_LIMIT))
@@ -425,11 +466,16 @@ window.__ModuleLoader__.load({
       return body
     }
 
-    /** 主面板：输入 + 防抖首搜 + 分组无限滚动。 */
+    /** 主面板：输入 + 防抖首搜 + 时间线/分组无限滚动。 */
     function SearchPage (props) {
       const [query, setQuery] = React.useState('')
       const [scope, setScope] = React.useState('dialog')
+      const [view, setView] = React.useState(DEFAULT_VIEW)
       const [groups, setGroups] = React.useState([])
+      const [flatHits, setFlatHits] = React.useState([])
+      const [truncated, setTruncated] = React.useState(false)
+      const [scannedSessions, setScannedSessions] = React.useState(0)
+      const [totalAvailable, setTotalAvailable] = React.useState(0)
       const [status, setStatus] = React.useState('idle')
       const [error, setError] = React.useState('')
       const [hasMore, setHasMore] = React.useState(false)
@@ -447,6 +493,7 @@ window.__ModuleLoader__.load({
       if (trackerRef.current === null) trackerRef.current = createRequestTracker()
       const queryRef = React.useRef('')
       const scopeRef = React.useRef('dialog')
+      const viewRef = React.useRef(DEFAULT_VIEW)
       const cursorRef = React.useRef(null)
       const hasMoreRef = React.useRef(false)
       const loadingRef = React.useRef(false)
@@ -455,6 +502,34 @@ window.__ModuleLoader__.load({
 
       queryRef.current = query.trim()
       scopeRef.current = scope
+      viewRef.current = view
+
+      /**
+       * 把一页响应落到状态里：flat 追加命中、grouped 合并分组。
+       * @returns {number} 本页新增条目数（用于空页续拉判断）
+       */
+      const applyPage = React.useCallback(function (body, replace) {
+        const isFlat = (body?.view ?? viewRef.current) === 'flat'
+        if (isFlat) {
+          const incoming = hitsFromResponse(body)
+          setFlatHits(function (previous) { return replace ? incoming : appendHits(previous, incoming) })
+          if (replace) setGroups([])
+          if (Number.isFinite(body?.totalHits)) setTotalAvailable(body.totalHits)
+          if (Number.isFinite(body?.scannedSessions)) setScannedSessions(body.scannedSessions)
+          if (body?.truncated === true) setTruncated(true)
+          else if (replace) setTruncated(false)
+          return incoming.length
+        }
+        const incoming = groupsFromResponse(body)
+        setGroups(function (previous) { return replace ? incoming : mergeGroups(previous, incoming) })
+        if (replace) {
+          setFlatHits([])
+          setTruncated(false)
+          setTotalAvailable(0)
+          setScannedSessions(0)
+        }
+        return incoming.length
+      }, [])
 
       React.useEffect(function () {
         try { inputRef.current?.focus?.() } catch (error) { /* 忽略 */ }
@@ -494,6 +569,7 @@ window.__ModuleLoader__.load({
               body = await requestPage({
                 text: queryRef.current,
                 scope: scopeRef.current,
+                view: viewRef.current,
                 cursor,
                 signal: controller === null ? undefined : controller.signal,
               })
@@ -503,8 +579,7 @@ window.__ModuleLoader__.load({
             if (seq !== seqRef.current || body === null) return
 
             if (body.cursorReset === true) {
-              const incoming = groupsFromResponse(body)
-              setGroups(incoming)
+              const count = applyPage(body, true)
               cursor = body.nextCursor ?? null
               cursorRef.current = cursor
               const more = body.hasMore === true
@@ -512,27 +587,24 @@ window.__ModuleLoader__.load({
               setHasMore(more)
               emptyStreak = 0
               autoEmptyRef.current = 0
-              appended = incoming.length > 0
-              if (more && incoming.length === 0) setAutoPaused(true)
+              appended = count > 0
+              if (more && count === 0) setAutoPaused(true)
               break
             }
 
-            const incoming = groupsFromResponse(body)
-            if (incoming.length > 0) {
-              setGroups(function (previous) { return mergeGroups(previous, incoming) })
-              appended = true
-            }
+            const count = applyPage(body, false)
+            if (count > 0) appended = true
             cursor = body.nextCursor ?? null
             cursorRef.current = cursor
             const more = body.hasMore === true
             hasMoreRef.current = more
             setHasMore(more)
 
-            const plan = autoContinuePlan(emptyStreak, more, incoming.length > 0)
+            const plan = autoContinuePlan(emptyStreak, more, count > 0)
             emptyStreak = plan.emptyStreak
             autoEmptyRef.current = emptyStreak
             if (plan.paused) setAutoPaused(true)
-            if (incoming.length > 0 || plan.autoContinue !== true) break
+            if (count > 0 || plan.autoContinue !== true) break
           }
           if (appended) setAutoPaused(false)
         } catch (failure) {
@@ -548,18 +620,23 @@ window.__ModuleLoader__.load({
       }, [])
       loadMoreRef.current = loadMore
 
-      /** 首屏/换词/换范围：取消在途请求，重置列表后拉第一页。 */
-      const loadFirstPage = React.useCallback(async function (text, activeScope) {
+      /** 首屏/换词/换范围/换视图：取消在途请求，重置列表后拉第一页。 */
+      const loadFirstPage = React.useCallback(async function (text, activeScope, activeView) {
         const seq = seqRef.current + 1
         seqRef.current = seq
         trackerRef.current.abort()
         queryRef.current = text
         scopeRef.current = activeScope
+        viewRef.current = activeView
         cursorRef.current = null
         hasMoreRef.current = false
         loadingRef.current = false
         autoEmptyRef.current = 0
         setGroups([])
+        setFlatHits([])
+        setTruncated(false)
+        setTotalAvailable(0)
+        setScannedSessions(0)
         setHasMore(false)
         setLoadingMore(false)
         setLoadMoreError('')
@@ -577,12 +654,12 @@ window.__ModuleLoader__.load({
           const body = await requestPage({
             text,
             scope: activeScope,
+            view: activeView,
             cursor: null,
             signal: controller === null ? undefined : controller.signal,
           })
           if (seq !== seqRef.current || body === null) return
-          const incoming = groupsFromResponse(body)
-          setGroups(incoming)
+          const count = applyPage(body, true)
           cursorRef.current = body.nextCursor ?? null
           const more = body.hasMore === true
           hasMoreRef.current = more
@@ -591,7 +668,7 @@ window.__ModuleLoader__.load({
           if (body.cursorReset === true) {
             setAutoPaused(false)
           }
-          if (incoming.length === 0 && more) void loadMoreRef.current?.(false)
+          if (count === 0 && more) void loadMoreRef.current?.(false)
         } catch (failure) {
           if (seq === seqRef.current && isAbortError(failure) !== true) {
             setStatus('error')
@@ -600,19 +677,24 @@ window.__ModuleLoader__.load({
         } finally {
           trackerRef.current.finish(controller)
         }
-      }, [])
+      }, [applyPage])
 
-      // 250ms 防抖；query/scope 变化立即取消旧请求并清空列表。
+      // 250ms 防抖；query/scope/view 变化立即取消旧请求并清空列表。
       React.useEffect(function () {
         trackerRef.current.abort()
         seqRef.current += 1
         queryRef.current = query.trim()
         scopeRef.current = scope
+        viewRef.current = view
         cursorRef.current = null
         hasMoreRef.current = false
         loadingRef.current = false
         autoEmptyRef.current = 0
         setGroups([])
+        setFlatHits([])
+        setTruncated(false)
+        setTotalAvailable(0)
+        setScannedSessions(0)
         setHasMore(false)
         setLoadingMore(false)
         setLoadMoreError('')
@@ -628,7 +710,7 @@ window.__ModuleLoader__.load({
         setError('')
         timerRef.current = setTimeout(function () {
           timerRef.current = null
-          void loadFirstPage(text, scope)
+          void loadFirstPage(text, scope, view)
         }, DEBOUNCE_MS)
         return function () {
           if (timerRef.current !== null) {
@@ -636,7 +718,7 @@ window.__ModuleLoader__.load({
             timerRef.current = null
           }
         }
-      }, [query, scope, loadFirstPage])
+      }, [query, scope, view, loadFirstPage])
 
       // 结果底部 sentinel：进入视野就加载下一页。
       React.useEffect(function () {
@@ -655,7 +737,7 @@ window.__ModuleLoader__.load({
         }, { root, rootMargin: '160px' })
         observer.observe(target)
         return function () { observer.disconnect() }
-      }, [status, hasMore, loadingMore, autoPaused, loadMoreError, groups.length])
+      }, [status, hasMore, loadingMore, autoPaused, loadMoreError, groups.length, flatHits.length, view])
 
       const onKeyDown = React.useCallback(function (event) {
         if (event.nativeEvent?.isComposing === true) return
@@ -665,14 +747,14 @@ window.__ModuleLoader__.load({
             clearTimeout(timerRef.current)
             timerRef.current = null
           }
-          void loadFirstPage(query.trim(), scope)
+          void loadFirstPage(query.trim(), scope, view)
           return
         }
         if (event.key === 'Escape') {
           event.preventDefault()
           props.onClose?.()
         }
-      }, [query, scope, loadFirstPage, props])
+      }, [query, scope, view, loadFirstPage, props])
 
       const clear = React.useCallback(function () {
         setQuery('')
@@ -687,6 +769,10 @@ window.__ModuleLoader__.load({
         loadingRef.current = false
         autoEmptyRef.current = 0
         setGroups([])
+        setFlatHits([])
+        setTruncated(false)
+        setTotalAvailable(0)
+        setScannedSessions(0)
         setHasMore(false)
         setLoadingMore(false)
         setLoadMoreError('')
