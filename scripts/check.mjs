@@ -1133,7 +1133,7 @@ async function runHostChecks () {
   section('Host · health / 跨站防护')
   const health = await call('/search-jump/api/health')
   check(health.json?.ok === true && health.json?.service === 'dsh-search-jump', 'health 可用')
-  check(health.json?.version === '0.5.1', 'health 版本 = 0.5.0')
+  check(health.json?.version === '0.6.0', 'health 版本 = 0.6.0')
   check(health.json?.defaultSort === 'time', 'health defaultSort=time')
   check(
     health.json?.defaultPageSize === 25 && health.json?.defaultPerSession === 20,
@@ -1212,6 +1212,9 @@ async function runClientChecks () {
   }
 
   let plugin = null
+  // 捕获客户端 console（诊断日志断言用），避免把插件的 warn 混进自检输出。
+  const capturedLogs = []
+  const capturedWarns = []
   const sandbox = {
     window: {
       __ModuleLoader__: {
@@ -1224,7 +1227,11 @@ async function runClientChecks () {
         },
       },
     },
-    console,
+    console: {
+      log (...args) { capturedLogs.push(args) },
+      warn (...args) { capturedWarns.push(args) },
+      error (...args) { capturedWarns.push(args) },
+    },
     setTimeout,
     clearTimeout,
     Promise,
@@ -1405,13 +1412,9 @@ async function runClientChecks () {
 
   // ---- 跳转算法 ----
   section('Client 跳转算法（假 DOM）')
-  function makeFakeDom (options) {
-    const settings = options ?? {}
-    const targetTurn = settings.turn ?? 3
-    const present = settings.present !== false
-    const sessionId = settings.sessionId ?? 'session-1'
-    const root = { getAttribute: (name) => (name === 'data-conversation-session' ? sessionId : null) }
-    const rowNode = {
+  /** 一条消息行节点（带滚动/高亮/几何 API 的替身）。 */
+  function makeRowNode () {
+    return {
       isConnected: true,
       scrollOptions: undefined,
       scrollCalls: 0,
@@ -1426,6 +1429,15 @@ async function runClientChecks () {
         remove (name) { this.removed.push(name) },
       },
     }
+  }
+
+  function makeFakeDom (options) {
+    const settings = options ?? {}
+    const targetTurn = settings.turn ?? 3
+    const present = settings.present !== false
+    const sessionId = settings.sessionId ?? 'session-1'
+    const root = { getAttribute: (name) => (name === 'data-conversation-session' ? sessionId : null) }
+    const rowNode = makeRowNode()
     const scroller = {
       scrollWrites: 0,
       _scrollTop: 200,
@@ -1451,8 +1463,8 @@ async function runClientChecks () {
 
   const jump = test.jumpToTurn
   check(typeof jump === 'function', 'client 暴露 jumpToTurn')
-  check(test.jumpIntervalFor?.(0) === 300 && test.jumpIntervalFor?.(4) === 300, '前 5 次间隔 300ms')
-  check(test.jumpIntervalFor?.(5) === 500, '第 6 次起间隔 500ms')
+  check(test.jumpIntervalFor?.(0) === 250 && test.jumpIntervalFor?.(4) === 250, '慢路径前 5 次间隔 250ms')
+  check(test.jumpIntervalFor?.(5) === 400, '慢路径第 6 次起间隔 400ms')
 
   if (typeof jump === 'function') {
     const domHit = makeFakeDom({ sessionId: 'session-1', turn: 3, present: true })
@@ -1483,6 +1495,310 @@ async function runClientChecks () {
     check(domSecond.rowNode.classList.added.includes('dsj-jump-flash'), '新目标重新加高亮')
   }
 
+  /* --------------------------------------------------- 轮次轨道（快路径） */
+  section('Client 跳转 · 轮次轨道快路径（假 DOM）')
+
+  check(
+    test.railConfig?.tickPx === 10 && test.railConfig?.scrollTries === 6 &&
+      test.railConfig?.scrollStepPx === 200 && test.railConfig?.pollTimeoutMs === 3000 &&
+      test.railConfig?.pollIntervalMs === 100,
+    '轨道常量：刻度 10px、微调 6 次 / 200px、点击后 100ms 轮询最多 3s',
+  )
+  check(typeof test.clickTurnRail === 'function', 'client 暴露 clickTurnRail')
+  check(
+    typeof test.waitRailTurn === 'function' && typeof test.lastJumpFailure === 'function',
+    'client 暴露 waitRailTurn / lastJumpFailure',
+  )
+  check(
+    test.railLabelTurn?.({ getAttribute: (name) => (name === 'aria-label' ? '跳转到第 12 轮' : null) }) === 12,
+    'railLabelTurn 解析中文「跳转到第 N 轮」',
+  )
+  check(
+    test.railLabelTurn?.({ getAttribute: (name) => (name === 'aria-label' ? '加载并跳转到第 7 轮' : null) }) === 7,
+    'railLabelTurn 解析中文「加载并跳转到第 N 轮」',
+  )
+  check(
+    test.railLabelTurn?.({ getAttribute: (name) => (name === 'aria-label' ? 'Load and jump to turn 5' : null) }) === 5,
+    'railLabelTurn 解析英文「… turn N」',
+  )
+  check(
+    test.railLabelTurn?.({ getAttribute: () => null }) === 0,
+    'railLabelTurn 无文案时返回 0',
+  )
+
+  /**
+   * 带轮次轨道的假 DOM。
+   * - 轨道是虚拟列表：只有落在 [scrollTop, scrollTop+clientHeight] 窗口里的刻度会挂载；
+   * - indexShift 模拟 data-index 与 turn-1 不一致的版本差异；
+   * - dataIndexOnlyFirst 让除第 1 个刻度外都没有 data-index，用来强制走 aria-label 匹配；
+   * - loadOnClick 模拟「点刻度后 Chat 一次性加载该轮」；
+   * - appearAfterScroll 模拟「只有把会话 scrollTop 归零触发分页后行才出现」。
+   */
+  function makeRailDom (options) {
+    const settings = options ?? {}
+    const targetTurn = settings.turn ?? 7
+    const totalTurns = settings.totalTurns ?? 40
+    const tickPx = settings.tickPx ?? 10
+    const windowSize = settings.windowSize ?? 8
+    const railHeight = windowSize * tickPx
+    const indexShift = Number.isFinite(settings.indexShift) ? settings.indexShift : 0
+    const clickedTurns = []
+    let rowLoaded = settings.present === true
+
+    const buttons = []
+    for (let turn = 1; turn <= totalTurns; turn += 1) {
+      const hasDataIndex = settings.dataIndexOnlyFirst === true ? turn === 1 : true
+      buttons.push({
+        hasDataIndex,
+        parentElement: null,
+        getAttribute (name) {
+          if (name === 'data-index') return hasDataIndex ? String(turn - 1 + indexShift) : null
+          if (name === 'aria-label') {
+            const loaded = turn <= (settings.loadedThrough ?? 0)
+            return (loaded ? '跳转到第 ' : '加载并跳转到第 ') + turn + ' 轮'
+          }
+          return null
+        },
+        click () {
+          clickedTurns.push(turn)
+          if (settings.loadOnClick === true && turn === targetTurn) rowLoaded = true
+        },
+      })
+    }
+
+    const rail = {
+      style: { overflowY: 'auto' },
+      scrollHeight: totalTurns * tickPx,
+      clientHeight: railHeight,
+      _scrollTop: 0,
+      scrollWrites: [],
+      get scrollTop () { return this._scrollTop },
+      set scrollTop (value) {
+        this._scrollTop = Number(value)
+        this.scrollWrites.push(this._scrollTop)
+      },
+      querySelectorAll (selector) {
+        if (selector !== 'button[data-index]' && selector !== 'button[aria-label]') return []
+        const from = Math.max(0, Math.floor(this._scrollTop / tickPx))
+        const to = Math.min(totalTurns - 1, Math.floor((this._scrollTop + railHeight) / tickPx))
+        const out = []
+        for (let index = from; index <= to; index += 1) {
+          const button = buttons[index]
+          if (button === undefined) continue
+          if (selector === 'button[data-index]' && button.hasDataIndex !== true) continue
+          out.push(button)
+        }
+        return out
+      },
+    }
+    for (const button of buttons) button.parentElement = rail
+
+    const root = {
+      getAttribute: (name) => (name === 'data-conversation-session'
+        ? (settings.sessionId ?? 'session-1')
+        : null),
+    }
+    const row = makeRowNode()
+    const conv = {
+      scrollWrites: 0,
+      _scrollTop: 200,
+      get scrollTop () { return this._scrollTop },
+      set scrollTop (value) {
+        this._scrollTop = value
+        this.scrollWrites += 1
+        if (settings.appearAfterScroll === true) rowLoaded = true
+      },
+      getBoundingClientRect: () => ({ top: 0, bottom: 500, left: 0, right: 800 }),
+      querySelectorAll (selector) {
+        if (!rowLoaded) return []
+        if (selector === '[data-chat-turn]') return [row]
+        if (selector === '[data-chat-turn="' + targetTurn + '"]') return [row]
+        return []
+      },
+      closest (selector) {
+        return selector === '[data-conversation-session]' ? root : null
+      },
+    }
+    const fakeDocument = {
+      querySelector (selector) {
+        if (selector === 'button[data-index]') {
+          if (settings.rail === false) return null
+          return rail.querySelectorAll('button[data-index]')[0] ?? null
+        }
+        if (selector === '[data-conversation-scroll]') return conv
+        return null
+      },
+      querySelectorAll () { return [] },
+    }
+    return { document: fakeDocument, rail, conv, row, clickedTurns }
+  }
+
+  /** 取某轮（或不限轮次）的 jump done 日志参数。 */
+  function jumpDoneLogs (turn) {
+    return capturedLogs.filter((args) => (
+      args[0] === '[dsh-search-jump] jump done' &&
+      (turn === undefined || args[1]?.turn === turn)
+    ))
+  }
+
+  // —— 1) __DSJ_DEBUG__ 关闭：成功跳转也不输出耗时日志 ——
+  const quietDom = makeRailDom({ turn: 3, present: true, loadOnClick: true })
+  sandbox.document = quietDom.document
+  const quietOk = await jump(3, {
+    sessionId: 'session-1', initialDelayMs: 0, railIntervalMs: 5, railSettleMs: 0, railRetryMs: 0,
+  })
+  check(quietOk === true, '调试关闭：轨道快路径仍能跳转成功')
+  check(quietDom.conv.scrollWrites === 0, '快路径成功时没有把会话 scrollTop 归零（未触发历史分页）')
+  check(jumpDoneLogs().length === 0, '__DSJ_DEBUG__ 关闭时不输出耗时日志')
+
+  // —— 2) 打开调试日志 ——
+  sandbox.window.__DSJ_DEBUG__ = true
+
+  // 2a) data-index 路径：index = turn - 1
+  const indexed = makeRailDom({ turn: 30, totalTurns: 60, present: true, loadOnClick: true })
+  sandbox.document = indexed.document
+  const indexedOk = await jump(30, {
+    sessionId: 'session-1', initialDelayMs: 0, railIntervalMs: 5, railSettleMs: 0, railRetryMs: 0,
+  })
+  check(indexedOk === true, 'data-index 路径：跳到第 30 轮成功')
+  check(indexed.clickedTurns.join(',') === '30', 'data-index 路径：点中第 30 轮刻度')
+  check(indexed.rail.scrollWrites.length >= 1, 'data-index 路径：先估算位置滚动轨道')
+  const indexedLog = jumpDoneLogs(30).at(-1)
+  check(
+    indexedLog?.[1]?.mode === 'rail' && indexedLog?.[1]?.turn === 30 && Number.isFinite(indexedLog?.[1]?.ms),
+    '调试打开时输出 jump done { mode: rail, turn, ms }',
+  )
+  check(
+    capturedLogs.some((args) => typeof args[1] === 'string' && args[1].startsWith('rail')),
+    '调试打开时输出轨道诊断日志',
+  )
+
+  // 2b) index 有版本偏差（+1）时按 aria-label 反推 delta，仍点对轮次
+  const shifted = makeRailDom({ turn: 30, totalTurns: 60, present: true, loadOnClick: true, indexShift: 1 })
+  sandbox.document = shifted.document
+  const shiftedOk = await jump(30, {
+    sessionId: 'session-1', initialDelayMs: 0, railIntervalMs: 5, railSettleMs: 0, railRetryMs: 0,
+  })
+  check(
+    shiftedOk === true && shifted.clickedTurns.join(',') === '30',
+    'data-index 偏移 +1 时按 aria-label 校正后仍点对第 30 轮',
+  )
+
+  // 2c) 只有 aria-label 可匹配：两种中文文案各一例
+  const loadedLabel = makeRailDom({
+    turn: 30, totalTurns: 60, present: true, loadOnClick: true,
+    dataIndexOnlyFirst: true, loadedThrough: 60,
+  })
+  sandbox.document = loadedLabel.document
+  const loadedOk = await jump(30, {
+    sessionId: 'session-1', initialDelayMs: 0, railIntervalMs: 5, railSettleMs: 0, railRetryMs: 0,
+  })
+  check(
+    loadedOk === true && loadedLabel.clickedTurns.join(',') === '30',
+    'aria-label 已加载文案「跳转到第 30 轮」能点中',
+  )
+  check(
+    capturedLogs.some((args) => args[2]?.label === '跳转到第 30 轮'),
+    '调试日志记录点中的 aria-label（已加载文案）',
+  )
+
+  const loadingLabel = makeRailDom({
+    turn: 30, totalTurns: 60, present: true, loadOnClick: true,
+    dataIndexOnlyFirst: true, loadedThrough: 3,
+  })
+  sandbox.document = loadingLabel.document
+  const loadingOk = await jump(30, {
+    sessionId: 'session-1', initialDelayMs: 0, railIntervalMs: 5, railSettleMs: 0, railRetryMs: 0,
+  })
+  check(
+    loadingOk === true && loadingLabel.clickedTurns.join(',') === '30',
+    'aria-label 未加载文案「加载并跳转到第 30 轮」能点中',
+  )
+  check(
+    capturedLogs.some((args) => args[2]?.label === '加载并跳转到第 30 轮'),
+    '调试日志记录点中的 aria-label（未加载文案）',
+  )
+
+  // 2d) 轨道未渲染 → clickTurnRail false，并落到慢路径成功
+  const noRail = makeRailDom({ turn: 5, present: true, rail: false })
+  sandbox.document = noRail.document
+  check(await test.clickTurnRail(5, { railSettleMs: 0 }) === false, '轨道未渲染时 clickTurnRail 返回 false')
+  const noRailOk = await jump(5, { sessionId: 'session-1', initialDelayMs: 0, intervalMs: 5, timeoutMs: 1000 })
+  check(noRailOk === true, '轨道未渲染时回落到慢路径并跳转成功')
+  check(noRail.conv.scrollWrites === 0, '目标行已存在时慢路径无需写 scrollTop')
+  check(jumpDoneLogs(5).at(-1)?.[1]?.mode === 'scroll', '慢路径成功日志 mode=scroll')
+
+  // 2e) 点了刻度但目标没出现 → 回退慢路径并最终成功
+  const fallback = makeRailDom({ turn: 9, present: false, appearAfterScroll: true })
+  sandbox.document = fallback.document
+  const fallbackOk = await jump(9, {
+    sessionId: 'session-1', initialDelayMs: 0, railTimeoutMs: 30, railIntervalMs: 5,
+    railSettleMs: 0, railRetryMs: 0, intervalMs: 5, timeoutMs: 1000,
+  })
+  check(fallbackOk === true, '轨道点击后目标未出现 → 回退慢路径后成功')
+  check(fallback.clickedTurns.join(',') === '9', '回退前确实点过第 9 轮刻度')
+  check(fallback.conv.scrollWrites >= 1, '回退后慢路径把 scrollTop 归零触发分页')
+  check(jumpDoneLogs(9).at(-1)?.[1]?.mode === 'scroll', '回退成功日志 mode=scroll')
+
+  // 2f) 估算位置偏早（实际刻度 20px）：靠方向推断 + ±200px 微调找到刻度
+  const coarse = makeRailDom({ turn: 21, totalTurns: 80, present: true, loadOnClick: true, tickPx: 20 })
+  sandbox.document = coarse.document
+  check(
+    await test.clickTurnRail(21, { railSettleMs: 0, railRetryMs: 0 }) === true,
+    '估算位置偏早时按方向微调 ±200px 找到刻度',
+  )
+  check(coarse.rail.scrollWrites.length >= 2, '微调时确实改了轨道的 scrollTop')
+  check(coarse.clickedTurns.join(',') === '21', '微调后点中的是第 21 轮')
+
+  // —— 3) 失败原因写进 jumpStore 的 message（面板提示用） ——
+  section('Client 跳转失败原因（面板提示）')
+  const railStore = test.jumpStore
+
+  const railGone = makeRailDom({ turn: 9, present: false, rail: false })
+  sandbox.document = railGone.document
+  const railGoneController = test.createJumpController({
+    jump,
+    openSession: () => true,
+    closePanel: () => {},
+    store: railStore,
+    getFailure: () => test.lastJumpFailure?.(),
+  })
+  railStore.set({ status: 'idle', sessionId: '', turn: 0, message: '', retries: 0 })
+  await railGoneController.run(
+    { sessionId: 'session-1', turn: 9 },
+    { initialDelayMs: 0, intervalMs: 5, maxTries: 1, timeoutMs: 30 },
+  )
+  check(railStore.get().status === 'failed', '轨道缺失且翻不到 → failed')
+  check(railStore.get().message.includes('未找到轮次轨道'), '失败消息指出「未找到轮次轨道」')
+  check(railStore.get().message.includes('翻到底仍未找到第 9 轮'), '失败消息指出「翻到底仍未找到第 9 轮」')
+
+  const railStuck = makeRailDom({ turn: 9, present: false })
+  sandbox.document = railStuck.document
+  const railStuckController = test.createJumpController({
+    jump,
+    openSession: () => true,
+    closePanel: () => {},
+    store: railStore,
+    getFailure: () => test.lastJumpFailure?.(),
+  })
+  railStore.set({ status: 'idle', sessionId: '', turn: 0, message: '', retries: 0 })
+  await railStuckController.run(
+    { sessionId: 'session-1', turn: 9 },
+    { initialDelayMs: 0, railIntervalMs: 5, railSettleMs: 0, railRetryMs: 0, intervalMs: 5, maxTries: 1, timeoutMs: 30 },
+  )
+  check(railStore.get().status === 'failed', '轨道点了但目标始终不出现 → failed')
+  check(
+    railStore.get().message.includes('轨道点击后 3s 内目标轮未出现'),
+    '失败消息指出「轨道点击后 3s 内目标轮未出现」（默认 3s 超时）',
+  )
+  check(railStore.get().message.includes('翻到底仍未找到第 9 轮'), '失败消息同时给出慢路径结果')
+  check(
+    capturedWarns.some((args) => String(args[0]).includes('没有加载出来')),
+    '失败时仍输出 console.warn（不依赖 __DSJ_DEBUG__）',
+  )
+  railStore.set({ status: 'idle', sessionId: '', turn: 0, message: '', retries: 0 })
+  sandbox.window.__DSJ_DEBUG__ = false
+
   section('Client 跳转失败提示与重试')
   const store = test.jumpStore
   check(store !== null && typeof store?.set === 'function', 'client 暴露 jumpStore')
@@ -1500,7 +1816,7 @@ async function runClientChecks () {
     store.set({ status: 'idle', sessionId: '', turn: 0, message: '', retries: 0 })
     const firstRun = await controller.run({ sessionId: 's-1', turn: 3 })
     check(firstRun === false && store.get().status === 'failed', '跳转失败进入 failed')
-    check(store.get().message.includes('15'), '失败消息说明 15 秒超时')
+    check(store.get().message.includes('未找到轮次轨道'), '失败消息说明卡在没找到轮次轨道')
     check(controller.retry() === true, 'retry() 返回 true')
     await delay(20)
     check(retryOpened[0] === 's-1' && jumpCalls === 2, 'retry 重新打开会话并再跳一次')
@@ -1527,6 +1843,7 @@ async function runClientChecks () {
       openSession: () => true,
       closePanel: () => {},
       store,
+      getFailure: () => test.lastJumpFailure?.(),
     })
     store.set({ status: 'idle', sessionId: '', turn: 0, message: '', retries: 0 })
     await realJumpController.run(
@@ -1534,7 +1851,8 @@ async function runClientChecks () {
       { initialDelayMs: 0, intervalMs: 5, maxTries: 1, timeoutMs: 30 },
     )
     check(store.get().status === 'failed', '真实分页超时进入 failed')
-    check(store.get().message.includes('15'), '真实超时消息可展示')
+    check(store.get().message.includes('未找到轮次轨道'), '真实失败消息指出未找到轮次轨道')
+    check(store.get().message.includes('翻到底仍未找到第 9 轮'), '真实失败消息给出翻到底仍未找到的轮次')
   }
 }
 
@@ -1542,7 +1860,7 @@ async function main () {
   section('Package')
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
   check(pkg.name === 'dsh-search-jump', 'package name = dsh-search-jump')
-  check(pkg.version === '0.5.1', 'package version = 0.5.0')
+  check(pkg.version === '0.6.0', 'package version = 0.6.0')
   check(pkg.type === 'module', 'package type = module')
   check(pkg.license === 'MIT', 'package license = MIT')
   check(pkg.main === './lib/index.js', 'package main 指向 lib/index.js')

@@ -90,6 +90,7 @@ dsh plugin --profile desktop add "C:\path\to\dsh-search-jump"
    - `ctx.sessionQuery.searchSessions` / `searchEvents` 的签名，尤其 `searchEvents` 的 `limit` 上限（默认 100）与 `nextCursor` 语义（v0.4 的会话命中 LRU 会按会话拼整份列表）
    - `sidebar.panellist` 与 `main` 插槽的注册方式
    - 会话 DOM 的 `data-chat-turn`、`data-conversation-scroll` 标记
+   - 轮次轨道（TurnNavigator）的 `button[data-index]` 与 `aria-label`（「跳转到第 N 轮 / 加载并跳转到第 N 轮」）—— 跳转快路径依赖它，改名会自动回退慢路径但会变慢
 2. 改 `package.json` 的 `engines.dsh` 范围
 3. 在对应 DSH 版本上跑一遍：搜索能出结果、点击能跳到命中轮次
 4. 升 patch 版本、发版

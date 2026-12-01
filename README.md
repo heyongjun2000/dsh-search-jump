@@ -1,6 +1,6 @@
 # dsh-search-jump
 
-DSH Web 客户端的**跨会话全文搜索 + 点击结果跳到会话对应轮次**插件（v0.4.1，零依赖、零构建）。
+DSH Web 客户端的**跨会话全文搜索 + 点击结果跳到会话对应轮次**插件（v0.6.0，零依赖、零构建）。
 
 - 左侧栏「搜索跳转」入口，打开占满主栏的搜索页；
 - **默认按时间序（倒序）**：会话按最近活动时间（`updatedAt`）倒序，会话内命中按事件时间倒序（同时间按 `seq` 倒序）——**整个列表越新越靠前，往下滑看到的是更早的命中**；
@@ -14,7 +14,7 @@ DSH Web 客户端的**跨会话全文搜索 + 点击结果跳到会话对应轮�
 
 | 文件 | 作用 |
 |---|---|
-| [package.json](package.json) | 插件清单：`version 0.4.1`、`dsh.bundle.patch`、`dsh.client`、ESM 入口与 `engines` |
+| [package.json](package.json) | 插件清单：`version 0.6.0`、`dsh.bundle.patch`、`dsh.client`、ESM 入口与 `engines` |
 | [cordis.patch.yml](cordis.patch.yml) | bundle 层补丁：向 profile 插入 `id: search-jump` 一行 |
 | [lib/index.js](lib/index.js) | Host：`/search-jump/api/*`、命中级分页/cursor、单会话命中 LRU、相关度回归、scope/perSession、标题与轮次、跨站防护 |
 | [client.js](client.js) | 浏览器半边：侧栏行 + `main` 整页 + `shell.overlay` 失败提示；scope 切换、分组无限滚动、追加合并、跳转算法 |
@@ -71,6 +71,38 @@ DSH Web 客户端的**跨会话全文搜索 + 点击结果跳到会话对应轮�
    - 连续 3 个空页后自动续拉暂停，显示「继续搜索」按钮（避免无命中时空转）。
 6. 切换范围、视图或关键词会立即取消在途请求并清空列表；分页请求使用 `AbortController`。
 7. 分组视图里没有「显示更多」按钮：一个会话更旧的命中会随滚动陆续追加到该组末尾。
+
+## 跳转
+
+点击对话命中后，`jumpToTurn` 按「快路径 → 慢路径」两级执行：
+
+1. **快路径（优先走轮次轨道）**：打开会话后先找会话右侧的**轮次轨道**（TurnNavigator）刻度，直接 `click()` 目标轮对应的按钮——这是 Chat 自己的入口，会**一次性加载并定位**到该轮，不用从顶部逐页翻。
+   - 刻度是 `<button data-index={index} aria-label="跳转到第 N 轮 | 加载并跳转到第 N 轮">`；轨道是虚拟列表（只挂载可见刻度），所以先按 `(turn-1) × 10px` 估算位置滚过去，再在挂载出来的刻度里找；
+   - 优先用 `data-index`（并用 `aria-label` 反推出的偏移量校正版本差异），其次用 `aria-label` 匹配「第 N 轮」/「turn N」；
+   - 估算偏了会按已挂载刻度的方向 ±200px 微调，最多 6 次；
+   - 点中后以 100ms 间隔轮询最多 3s，等 `[data-chat-turn="N"]` 出现。
+2. **慢路径（自动回退）**：轨道没渲染、刻度点不到，或点击后 3s 内目标轮仍未出现时，退回 v0.5 的「`scrollTop = 0` 触发历史分页 + 轮询」逐页回溯（总超时 12s，间隔 250ms/400ms）；快路径失败**不会**直接判跳转失败。
+
+失败时面板横幅会写清卡在哪一步：`未找到轮次轨道`、`轨道点击后 3s 内目标轮未出现`、`翻到底仍未找到第 N 轮`；点「重试」会重新打开会话再跳一次。
+
+### 排障：`window.__DSJ_DEBUG__`
+
+在浏览器控制台执行：
+
+```js
+window.__DSJ_DEBUG__ = true
+```
+
+再点一条结果，控制台会输出跳转全过程：
+
+- `rail: 估算位置`、`rail: 点中刻度`（含实际点中的 `aria-label` 与 `data-index`）；
+- `rail poll`：快路径每次轮询的 `scrollTop`、已加载行数与是否命中；
+- `scroll attempt`：慢路径每次尝试的会话标记、`scrollTop` 与已加载行数；
+- 结束时 `[dsh-search-jump] jump done { mode: 'rail' | 'scroll', turn, ms }`。
+
+`__DSJ_DEBUG__` 关闭时这些日志一条都不会输出（只保留失败时的 `console.warn`）。排查完记得设回 `false`。
+
+> 依赖 DSH 的 DOM 契约：`[data-conversation-scroll]`、`[data-chat-turn]`、`[data-conversation-session]`，以及轨道刻度的 `button[data-index]` + `aria-label`。
 
 ## 接口
 
@@ -223,7 +255,7 @@ cursor 版本为 3（v0.4.1 把会话内偏移改成了**倒序**下标，旧版
 {
   "ok": true,
   "service": "dsh-search-jump",
-  "version": "0.4.1",
+  "version": "0.6.0",
   "sessionQuery": true,
   "scopes": ["dialog", "title", "all"],
   "sorts": ["time", "relevance"],
@@ -263,19 +295,21 @@ cursor 版本为 3（v0.4.1 把会话内偏移改成了**倒序**下标，旧版
 
 ## 已知限制 / 待实测
 
-1. **DOM 契约依赖 DSH 版本**：`[data-chat-turn]`、`[data-conversation-scroll]`、`[data-conversation-session]` 是 0.2.2-rc.5 的渲染实现细节；升级后若改名，跳转会失败。
-2. **分页是快照式的**：cursor 不绑定会话列表代数，新会话/新活动插到锚点之前会被跳过，重新搜索即可。
-3. **单会话命中上限 500 条**：超过时该组标记 `hitTruncated`，只返回时间序前 500 条（避免一次请求把超大历史整份拉进内存）。正常会话远达不到这个量级。
-4. **`updatedAt` 依赖投影服务**：live 读 `sessionProjections`，冷会话读 `sessionProjectionCache`；两者都不可用时退回 `header.createdAt`，时间序会退化为创建时间序。
-5. **读全量命中列表的成本**：第一次碰到某个会话会把它的命中列表读到 500 条以内（后端 `limit` 上限 100，最多约 5 次 `searchEvents`）；LRU 命中后为 0 次。命中极多的会话首次加载会稍慢。
-6. **空页可能慢**：`scanLimit=40` 的空页要扫 40 个会话（每个一次 `searchEvents`，但有 LRU）；客户端最多自动续拉 3 次，再等用户点「继续搜索」。
-7. **FTS token 匹配**：`unicode61` 不匹配任意子串（例如 `AI` 不匹配 `BRAID`）；中文按 token 匹配。
-8. **只搜当前模型表层**：`surface: current`；被编辑/替换掉的旧消息（shadowed）和纯日志事件不会命中。
-9. **标题命中不跳转**：标题没有对话轮次，`turn: 0`，点击只打开会话。
-10. **跨站围栏不是用户授权**：`rejectCrossSite` 只拒绝 `Sec-Fetch-Site: cross-site` 与 Origin/Host 不一致；同用户的其他本机进程仍可访问 loopback 路由。
-11. **UI 文案仍是内置中文**：`locale/*.json` 已补齐 `meta` 与 `ui` 中英词条，但客户端尚未接入 `locale` 服务。
-12. **未提供插件图标**：`plugin_manager` 使用默认 artwork。
-13. **v0.4 尚未在真实宿主实测**：v0.2 已实测；本版的命中级分页、LRU、自动续拉与组内追加需要 lead 在桌面端复验（尤其「30 条以上命中同一会话」与「跨页追加」）。
+1. **DOM 契约依赖 DSH 版本**：`[data-chat-turn]`、`[data-conversation-scroll]`、`[data-conversation-session]`，以及轨道刻度的 `button[data-index]` + `aria-label` 都是 0.2.2-rc.5 的渲染实现细节；升级后若改名，快路径会失效（随后自动回退慢路径，最坏情况是跳转失败）。
+2. **`data-index` 是否等于 `turn - 1` 需实测**：官方源码里它是轨道 `items` 的下标，插件用 aria-label 反推偏移量做兜底，但真实 DOM 上还没验证过；若某版本改用别的下标口径，`rail: 点中刻度` 日志会显示 `confirmed: false`，需要按实测调整。
+3. **轨道是虚拟列表**：窗口太窄、轨道未渲染或刻度间距不是 ~10px 时，估算 + ±200px 微调可能找不到目标刻度；此时快路径返回 false，退回慢路径（正确性不受影响，只是变慢）。
+4. **分页是快照式的**：cursor 不绑定会话列表代数，新会话/新活动插到锚点之前会被跳过，重新搜索即可。
+5. **单会话命中上限 500 条**：超过时该组标记 `hitTruncated`，只返回时间序前 500 条（避免一次请求把超大历史整份拉进内存）。正常会话远达不到这个量级。
+6. **`updatedAt` 依赖投影服务**：live 读 `sessionProjections`，冷会话读 `sessionProjectionCache`；两者都不可用时退回 `header.createdAt`，时间序会退化为创建时间序。
+7. **读全量命中列表的成本**：第一次碰到某个会话会把它的命中列表读到 500 条以内（后端 `limit` 上限 100，最多约 5 次 `searchEvents`）；LRU 命中后为 0 次。命中极多的会话首次加载会稍慢。
+8. **空页可能慢**：`scanLimit=40` 的空页要扫 40 个会话（每个一次 `searchEvents`，但有 LRU）；客户端最多自动续拉 3 次，再等用户点「继续搜索」。
+9. **FTS token 匹配**：`unicode61` 不匹配任意子串（例如 `AI` 不匹配 `BRAID`）；中文按 token 匹配。
+10. **只搜当前模型表层**：`surface: current`；被编辑/替换掉的旧消息（shadowed）和纯日志事件不会命中。
+11. **标题命中不跳转**：标题没有对话轮次，`turn: 0`，点击只打开会话。
+12. **跨站围栏不是用户授权**：`rejectCrossSite` 只拒绝 `Sec-Fetch-Site: cross-site` 与 Origin/Host 不一致；同用户的其他本机进程仍可访问 loopback 路由。
+13. **UI 文案仍是内置中文**：`locale/*.json` 已补齐 `meta` 与 `ui` 中英词条，但客户端尚未接入 `locale` 服务。
+14. **未提供插件图标**：`plugin_manager` 使用默认 artwork。
+15. **v0.6 尚未在真实宿主实测**：v0.2 已实测；本版的轨道快路径（尤其 `data-index` 口径、虚拟列表刻度定位、点击后 3s 内是否出现 `[data-chat-turn]`）需要在桌面端复验，命中级分页、LRU、自动续拉也仍需复验。
 
 ## Roadmap
 
@@ -294,6 +328,6 @@ node scripts/check.mjs
 node scripts/prepack-check.mjs
 ```
 
-当前结果：`check.mjs` **305 项通过，0 项失败**；`prepack-check.mjs` **全部检查通过**（纯本地假 ctx / 假 DOM，无网络、无真实 DSH）。
+当前结果：`check.mjs` **344 项通过，0 项失败**；`prepack-check.mjs` **全部检查通过**（纯本地假 ctx / 假 DOM，无网络、无真实 DSH）。
 
 > 环境禁止 Node 子进程用管道捕获 stdio（`spawnSync` 会 EPERM），因此 `check.mjs` 用等价物：Host 走动态 `import()`（ESM 解析），Client 走 `vm.Script`（只解析不执行）。单独 `node --check lib/index.js` 与 `node --check client.js` 也都通过。

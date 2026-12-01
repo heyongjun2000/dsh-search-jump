@@ -60,6 +60,9 @@ if (existsSync(join(root, 'client.js'))) {
   must(/__ModuleLoader__\.load/.test(client), 'client.js 缺少 window.__ModuleLoader__.load 外壳')
   must(/data-chat-turn/.test(client), 'client.js 跳转逻辑缺少 data-chat-turn 选择器')
   must(/data-conversation-scroll/.test(client), 'client.js 跳转逻辑缺少 data-conversation-scroll 选择器')
+  must(/button\[data-index\]/.test(client), 'client.js 跳转逻辑缺少轮次轨道 button[data-index] 选择器')
+  must(/aria-label/.test(client) && /第\s*(\d+)\s*轮/.test(client), 'client.js 跳转逻辑缺少轮次轨道 aria-label 匹配')
+  must(/__DSJ_DEBUG__/.test(client), 'client.js 缺少 __DSJ_DEBUG__ 诊断开关')
 }
 
 // —— 语法检查（与 CI 同口径）——

@@ -17,11 +17,23 @@ window.__ModuleLoader__.load({
     const PAGE_SIZE = 25
     const SORT_MODE = 'time'
     const DEBOUNCE_MS = 250
-    const JUMP_TIMEOUT_MS = 15000
-    const JUMP_FIRST_INTERVAL_MS = 300
-    const JUMP_LATER_INTERVAL_MS = 500
+    // 慢路径（逐页回溯）总超时与轮询间隔；快路径失败的兜底。
+    const JUMP_TIMEOUT_MS = 12000
+    const JUMP_FIRST_INTERVAL_MS = 250
+    const JUMP_LATER_INTERVAL_MS = 400
     const JUMP_FIRST_PHASE_TRIES = 5
     const JUMP_MAX_TRIES = 40
+    // 打开会话后等视图挂载的时间（快路径要点轨道，得先有 DOM）。
+    const JUMP_INITIAL_DELAY_MS = 120
+    // 快路径（轮次轨道）：刻度间距约 10px；先估算位置再微调。
+    const RAIL_TICK_PX = 10
+    const RAIL_SCROLL_TRIES = 6
+    const RAIL_SCROLL_STEP_PX = 200
+    const RAIL_SETTLE_MS = 50
+    const RAIL_RETRY_MS = 60
+    // 点了刻度后等目标轮出现：100ms 轮询、最多 3s。
+    const RAIL_POLL_TIMEOUT_MS = 3000
+    const RAIL_POLL_INTERVAL_MS = 100
     const HIGHLIGHT_MS = 2000
 
     /** 搜索范围。 */
@@ -957,6 +969,8 @@ window.__ModuleLoader__.load({
 
     /** 单调递增的跳转代际：新的跳转会让旧的轮询自动退出。 */
     let jumpGeneration = 0
+    /** 最近一次跳转失败卡在哪一步；成功时清空，供面板横幅显示。 */
+    let lastJumpFailure = ''
 
     function sleep (ms) {
       return new Promise(function (resolve) { setTimeout(resolve, ms) })
@@ -1012,6 +1026,361 @@ window.__ModuleLoader__.load({
       } catch (error) {
         return true
       }
+    }
+
+    /* --------------------------------------------- 轮次轨道（跳转快路径） */
+
+    /** 是否开启诊断日志：window.__DSJ_DEBUG__ === true。 */
+    function isDebugEnabled () {
+      try {
+        return typeof window !== 'undefined' && window !== null && window.__DSJ_DEBUG__ === true
+      } catch (error) {
+        return false
+      }
+    }
+
+    /** 诊断日志：只在 __DSJ_DEBUG__ 打开时输出，且自身永不抛错。 */
+    function debugLog (...parts) {
+      if (!isDebugEnabled()) return
+      try { console.log('[dsh-search-jump]', ...parts) } catch (error) { /* 忽略 */ }
+    }
+
+    /** 跳转耗时日志：mode = rail（轨道快路径）/ scroll（逐页回溯慢路径）。 */
+    function logJumpDone (mode, turn, startedAt) {
+      if (!isDebugEnabled()) return
+      try {
+        console.log('[dsh-search-jump] jump done', { mode, turn, ms: Date.now() - startedAt })
+      } catch (error) { /* 忽略 */ }
+    }
+
+    /**
+     * 从刻度的 aria-label 读轮次号。
+     * 中文：「跳转到第 3 轮」/「加载并跳转到第 3 轮」；英文兜底：「… turn 3」。
+     * @returns {number} 轮次号，解析不出返回 0
+     */
+    function railLabelTurn (button) {
+      let label = ''
+      try {
+        label = typeof button?.getAttribute === 'function' ? button.getAttribute('aria-label') : ''
+      } catch (error) {
+        label = ''
+      }
+      if (typeof label !== 'string' || label === '') return 0
+      const chinese = /第\s*(\d+)\s*轮/.exec(label)
+      if (chinese !== null) {
+        const value = Number(chinese[1])
+        if (Number.isFinite(value) && value > 0) return value
+      }
+      const english = /\bturn\s+(\d+)\b/i.exec(label)
+      if (english !== null) {
+        const value = Number(english[1])
+        if (Number.isFinite(value) && value > 0) return value
+      }
+      return 0
+    }
+
+    /** 读刻度的 data-index；缺失或非法返回 NaN。 */
+    function railDataIndex (button) {
+      try {
+        const raw = typeof button?.getAttribute === 'function' ? button.getAttribute('data-index') : null
+        if (raw === null || raw === undefined || raw === '') return Number.NaN
+        return Number(raw)
+      } catch (error) {
+        return Number.NaN
+      }
+    }
+
+    /** 元素是不是可滚动容器（overflow-y: auto|scroll 且内容比视口高）。 */
+    function isScrollableBox (node) {
+      if (node === null || node === undefined) return false
+      let overflowY = ''
+      try {
+        const inline = node.style === undefined || node.style === null ? '' : node.style.overflowY
+        if (typeof inline === 'string' && inline !== '') overflowY = inline
+      } catch (error) {
+        overflowY = ''
+      }
+      if (overflowY === '') {
+        try {
+          if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+            const computed = window.getComputedStyle(node)
+            overflowY = typeof computed?.overflowY === 'string' ? computed.overflowY : ''
+          }
+        } catch (error) {
+          overflowY = ''
+        }
+      }
+      if (overflowY !== 'auto' && overflowY !== 'scroll') return false
+      try {
+        return Number(node.scrollHeight) > Number(node.clientHeight) + 1
+      } catch (error) {
+        return false
+      }
+    }
+
+    /** 从任意一个刻度按钮向上找轨道的滚动容器；找不到返回 null。 */
+    function findRailScroller (button) {
+      let node = null
+      try {
+        node = button === null || button === undefined ? null : (button.parentElement ?? null)
+      } catch (error) {
+        node = null
+      }
+      for (let depth = 0; node !== null && node !== undefined && depth < 40; depth += 1) {
+        if (isScrollableBox(node)) return node
+        try { node = node.parentElement ?? null } catch (error) { node = null }
+      }
+      return null
+    }
+
+    /** 当前挂载的刻度按钮：data-index 优先，再用 aria-label 补齐。 */
+    function queryRailButtons (root) {
+      const scope = root !== null && root !== undefined && typeof root.querySelectorAll === 'function'
+        ? root
+        : (typeof document === 'undefined' || document === null ? null : document)
+      const out = []
+      if (scope === null) return out
+      const seen = new Set()
+      const push = function (button) {
+        if (button === null || button === undefined || seen.has(button)) return
+        seen.add(button)
+        out.push(button)
+      }
+      try {
+        for (const button of Array.from(scope.querySelectorAll('button[data-index]'))) push(button)
+      } catch (error) { /* 忽略 */ }
+      try {
+        for (const button of Array.from(scope.querySelectorAll('button[aria-label]'))) {
+          if (railLabelTurn(button) > 0) push(button)
+        }
+      } catch (error) { /* 忽略 */ }
+      return out
+    }
+
+    /**
+     * 用已挂载刻度反推 data-index 与轮次的对应关系。
+     * DSH 源码里 index 是轨道 items 的下标（按轮次顺序），通常 index = turn - 1；
+     * 这里拿「同时带 data-index 和可解析 aria-label」的刻度算 delta，版本有偏差也不会点错。
+     * @returns {{confirmed: boolean, delta: number, conflict: boolean, sampled: number}}
+     */
+    function railIndexMapping (root) {
+      let delta = null
+      let sampled = 0
+      for (const button of queryRailButtons(root)) {
+        const index = railDataIndex(button)
+        const turn = railLabelTurn(button)
+        if (!Number.isFinite(index) || !(turn > 0)) continue
+        const current = index - (turn - 1)
+        sampled += 1
+        if (delta === null) delta = current
+        else if (delta !== current) return { confirmed: false, delta: 0, conflict: true, sampled }
+      }
+      if (sampled === 0) return { confirmed: false, delta: 0, conflict: false, sampled: 0 }
+      return { confirmed: true, delta: delta ?? 0, conflict: false, sampled }
+    }
+
+    /** 目标轮在轨道里的期望下标；映射未确认时按 index = turn - 1 估算。 */
+    function railExpectedIndex (turn, mapping) {
+      const delta = mapping !== null && mapping !== undefined && Number.isFinite(mapping.delta) ? mapping.delta : 0
+      return turn - 1 + delta
+    }
+
+    /**
+     * 在已挂载刻度里找目标按钮。
+     * 1) 已确认 index ↔ turn 对应时，优先按 data-index 取；
+     * 2) 否则（或没取到）用 aria-label 精确匹配；
+     * 3) 文案与下标冲突时不点，避免跳到隔壁轮次。
+     */
+    function findRailTargetButton (turn, mapping, root) {
+      const expected = railExpectedIndex(turn, mapping)
+      const buttons = queryRailButtons(root)
+      if (mapping?.confirmed === true) {
+        for (const button of buttons) {
+          if (railDataIndex(button) !== expected) continue
+          const labelled = railLabelTurn(button)
+          if (labelled > 0 && labelled !== turn) continue
+          return button
+        }
+      }
+      for (const button of buttons) {
+        if (railLabelTurn(button) !== turn) continue
+        if (mapping?.confirmed === true) {
+          const index = railDataIndex(button)
+          if (Number.isFinite(index) && index !== expected) continue
+        }
+        return button
+      }
+      return null
+    }
+
+    /** 用已挂载刻度的轮次判断该继续往哪个方向滚：1 向下，-1 向上，0 不确定。 */
+    function railScrollDirection (turn, mapping, root) {
+      let below = 0
+      let above = 0
+      for (const button of queryRailButtons(root)) {
+        const labelled = railLabelTurn(button)
+        const index = railDataIndex(button)
+        const approx = labelled > 0
+          ? labelled
+          : (mapping?.confirmed === true && Number.isFinite(index) ? index - mapping.delta + 1 : 0)
+        if (!(approx > 0)) continue
+        if (approx < turn) below += 1
+        else if (approx > turn) above += 1
+      }
+      if (below > 0 && above === 0) return 1
+      if (above > 0 && below === 0) return -1
+      return 0
+    }
+
+    /** 等一帧：优先 requestAnimationFrame（再补一个 tick），没有就退化成 setTimeout。 */
+    async function nextFrame () {
+      if (typeof window !== 'undefined' && window !== null && typeof window.requestAnimationFrame === 'function') {
+        await new Promise(function (resolve) {
+          let done = false
+          const finish = function () {
+            if (done) return
+            done = true
+            resolve()
+          }
+          try {
+            window.requestAnimationFrame(function () { setTimeout(finish, 0) })
+          } catch (error) { /* 忽略 */ }
+          // 宿主可能节流 rAF（窗口不可见），给个兜底，别把跳转卡死。
+          setTimeout(finish, 100)
+        })
+        return
+      }
+      await sleep(0)
+    }
+
+    /** 当前滚动容器里已加载的轮次行数（诊断用）。 */
+    function countTurnRows (scroller) {
+      if (scroller === null || scroller === undefined) return 0
+      try { return scroller.querySelectorAll('[data-chat-turn]').length } catch (error) { return 0 }
+    }
+
+    /**
+     * 找轨道锚点：优先挑带轮次文案的 data-index 刻度（避免误拿页面里其它
+     * data-index 按钮），找不到再退回 document.querySelector('button[data-index]')。
+     */
+    function findRailAnchor () {
+      if (typeof document === 'undefined' || document === null) return null
+      try {
+        for (const button of Array.from(document.querySelectorAll('button[data-index]'))) {
+          if (railLabelTurn(button) > 0) return button
+        }
+      } catch (error) { /* 忽略 */ }
+      try { return document.querySelector('button[data-index]') } catch (error) { return null }
+    }
+
+    /**
+     * 点击会话右侧「轮次轨道」（TurnNavigator）上对应的刻度，
+     * 让 Chat 一次性加载并定位到该轮——比逐页翻 scrollTop 快得多。
+     *
+     * DOM 契约（DSH 0.2.2-rc.5）：
+     * - 刻度是 <button data-index={index} aria-label="跳转到第 N 轮 | 加载并跳转到第 N 轮">；
+     * - 轨道是虚拟列表，只挂载可见刻度，所以要先估算位置滚过去再找；
+     * - 刻度间距约 10px，index 通常 = turn - 1。
+     *
+     * @param {number} turn 1 起的轮次号
+     * @param {{railTries?: number, railStepPx?: number, railSettleMs?: number, railRetryMs?: number}} [options]
+     * @returns {Promise<boolean>} 是否点到了目标刻度
+     */
+    async function clickTurnRail (turn, options) {
+      if (typeof document === 'undefined' || document === null) return false
+      const targetTurn = Math.trunc(Number(turn))
+      if (!Number.isFinite(targetTurn) || targetTurn <= 0) return false
+      const settings = options !== null && typeof options === 'object' ? options : {}
+      const tries = Number.isFinite(settings.railTries) ? settings.railTries : RAIL_SCROLL_TRIES
+      const stepPx = Number.isFinite(settings.railStepPx) && settings.railStepPx > 0
+        ? settings.railStepPx
+        : RAIL_SCROLL_STEP_PX
+      const settleMs = Number.isFinite(settings.railSettleMs) && settings.railSettleMs >= 0
+        ? settings.railSettleMs
+        : RAIL_SETTLE_MS
+      const retryMs = Number.isFinite(settings.railRetryMs) && settings.railRetryMs >= 0
+        ? settings.railRetryMs
+        : RAIL_RETRY_MS
+      // 新一轮跳转开始后，旧跳转不应再点刻度（会把新会话滚到别处）。
+      const aborted = typeof settings.railAbort === 'function' ? settings.railAbort : null
+
+      let anchor = null
+      try { anchor = findRailAnchor() } catch (error) { anchor = null }
+      if (anchor === null || anchor === undefined) {
+        debugLog('rail: 未找到轮次轨道（没有 button[data-index]）', { turn: targetTurn })
+        return false
+      }
+
+      const scroller = findRailScroller(anchor)
+      const root = scroller === null ? document : scroller
+      let mapping = railIndexMapping(root)
+      let lookups = 0
+
+      /** 在当前已挂载的刻度里找一次并点击。 */
+      const tryClick = function () {
+        if (aborted !== null && aborted()) return false
+        lookups += 1
+        const button = findRailTargetButton(targetTurn, mapping, root)
+        if (button === null) return false
+        let label = ''
+        try { label = button.getAttribute('aria-label') ?? '' } catch (error) { label = '' }
+        try {
+          button.click()
+        } catch (error) {
+          debugLog('rail: click 抛异常', { turn: targetTurn, error: String(error) })
+          return false
+        }
+        debugLog('rail: 点中刻度', {
+          turn: targetTurn,
+          label,
+          index: railDataIndex(button),
+          confirmed: mapping.confirmed === true,
+          lookups,
+        })
+        return true
+      }
+
+      // 轨道窗口够高时所有刻度都挂着，先直接找一次，省掉无意义的滚动。
+      if (tryClick()) return true
+
+      if (scroller === null) {
+        debugLog('rail: 刻度存在但没有可滚动祖先，放弃快路径', { turn: targetTurn, lookups })
+        return false
+      }
+
+      // 估算位置：刻度约 10px 一个，把目标落在轨道视口中间。
+      const expected = railExpectedIndex(targetTurn, mapping)
+      const viewport = Number(scroller.clientHeight) > 0 ? Number(scroller.clientHeight) : 0
+      let position = Math.max(0, expected * RAIL_TICK_PX - Math.round(viewport / 2))
+      debugLog('rail: 估算位置', {
+        turn: targetTurn,
+        expectedIndex: expected,
+        confirmed: mapping.confirmed === true,
+        delta: mapping.confirmed === true ? mapping.delta : 0,
+        scrollTop: position,
+      })
+      try { scroller.scrollTop = position } catch (error) { /* 忽略 */ }
+      await nextFrame()
+      if (settleMs > 0) await sleep(settleMs)
+      mapping = railIndexMapping(root)
+      if (tryClick()) return true
+
+      // 估算有偏差时按 ±200px 微调，最多 6 次；方向能从已挂载刻度推断出来就按推断走。
+      for (let attempt = 1; attempt <= tries; attempt += 1) {
+        if (aborted !== null && aborted()) return false
+        const direction = railScrollDirection(targetTurn, mapping, root)
+        const signed = direction !== 0 ? direction : (attempt % 2 === 1 ? 1 : -1)
+        const distance = direction !== 0 ? stepPx : stepPx * Math.ceil(attempt / 2)
+        position = Math.max(0, position + signed * distance)
+        try { scroller.scrollTop = position } catch (error) { /* 忽略 */ }
+        await nextFrame()
+        if (retryMs > 0) await sleep(retryMs)
+        mapping = railIndexMapping(root)
+        if (tryClick()) return true
+      }
+
+      debugLog('rail: 微调后仍未找到目标刻度', { turn: targetTurn, lookups, scrollTop: position })
+      return false
     }
 
     /** 顶到顶部时点击宿主的「加载更早」按钮，作为自动分页之外的补强。 */
@@ -1092,23 +1461,69 @@ window.__ModuleLoader__.load({
       return true
     }
 
-    /** 自适应轮询间隔：前 5 次 300ms，之后 500ms。 */
+    /** 慢路径自适应轮询间隔：前 5 次 250ms，之后 400ms。 */
     function jumpIntervalFor (attempt) {
       return attempt < JUMP_FIRST_PHASE_TRIES ? JUMP_FIRST_INTERVAL_MS : JUMP_LATER_INTERVAL_MS
     }
 
     /**
+     * 快路径：点完轨道刻度后等目标行出现（默认 100ms 轮询、最多 3s）。
+     * @param {number} turn 目标轮次
+     * @param {string} sessionId 目标会话；空串表示不校验会话
+     * @param {object} settings 跳转参数（railTimeoutMs / railIntervalMs 可覆盖）
+     * @param {number} generation 当前跳转代际
+     * @returns {Promise<{row: (Element|null), scroller: (Element|null), elapsed: number}>}
+     */
+    async function waitRailTurn (turn, sessionId, settings, generation) {
+      const railTimeoutMs = Number.isFinite(settings.railTimeoutMs) && settings.railTimeoutMs >= 0
+        ? settings.railTimeoutMs
+        : RAIL_POLL_TIMEOUT_MS
+      const railIntervalMs = Number.isFinite(settings.railIntervalMs) && settings.railIntervalMs >= 0
+        ? settings.railIntervalMs
+        : RAIL_POLL_INTERVAL_MS
+      const startedAt = Date.now()
+      const deadline = startedAt + railTimeoutMs
+      let polls = 0
+      for (;;) {
+        if (generation !== jumpGeneration) return { row: null, scroller: null, elapsed: Date.now() - startedAt }
+        polls += 1
+        const scroller = findScroller()
+        let row = null
+        if (scroller !== null && isTargetSession(scroller, sessionId)) {
+          row = findTurnRow(scroller, turn)
+        }
+        debugLog('rail poll', {
+          turn,
+          poll: polls,
+          scrollTop: scroller === null ? null : scroller.scrollTop,
+          rowCount: countTurnRows(scroller),
+          found: row !== null,
+        })
+        if (row !== null) return { row, scroller, elapsed: Date.now() - startedAt }
+        const remain = deadline - Date.now()
+        if (remain <= 0) break
+        await sleep(Math.min(railIntervalMs, remain))
+      }
+      return { row: null, scroller: null, elapsed: Date.now() - startedAt }
+    }
+
+    /**
      * 跳到会话第 turn 轮。
+     *
+     * v0.6 起先走**快路径**：点会话右侧轮次轨道（TurnNavigator）里对应的刻度，
+     * Chat 会一次性加载并定位到该轮；点不到（轨道没渲染 / 目标刻度没滚出来）
+     * 时自动回退到 v0.5 的**慢路径**：反复把 scrollTop 置 0 触发历史分页，边翻边找。
      *
      * 依赖宿主 DOM 契约：
      * - 滚动容器 [data-conversation-scroll]
      * - 消息节点 [data-chat-turn="<轮次>"]
+     * - 轨道刻度 button[data-index] + aria-label「跳转到第 N 轮 / 加载并跳转到第 N 轮」
      *
-     * 目标未加载时把 scrollTop 反复置 0，触发 Chat 的历史自动分页；
-     * 前 5 次间隔 300ms，之后 500ms，总超时 15 秒。失败只 console.warn。
+     * 慢路径：前 5 次间隔 250ms，之后 400ms，总超时 12 秒。失败只 console.warn。
      *
      * @param {number} turn 1 起的轮次号
-     * @param {{sessionId?: string, timeoutMs?: number, intervalMs?: number, maxTries?: number, initialDelayMs?: number}} [options]
+     * @param {{sessionId?: string, timeoutMs?: number, intervalMs?: number, maxTries?: number,
+     *   initialDelayMs?: number, railTimeoutMs?: number, railIntervalMs?: number}} [options]
      * @returns {Promise<boolean>} 是否成功滚动并高亮
      */
     async function jumpToTurn (turn, options) {
@@ -1119,40 +1534,70 @@ window.__ModuleLoader__.load({
       const targetSessionId = typeof settings.sessionId === 'string' ? settings.sessionId : ''
 
       const generation = ++jumpGeneration
-      const timeoutMs = Number.isFinite(settings.timeoutMs) ? settings.timeoutMs : JUMP_TIMEOUT_MS
-      const maxTries = Number.isFinite(settings.maxTries) ? settings.maxTries : JUMP_MAX_TRIES
-      const initialDelayMs = Number.isFinite(settings.initialDelayMs) ? settings.initialDelayMs : 350
       const startedAt = Date.now()
-      const deadline = startedAt + timeoutMs
+      lastJumpFailure = ''
 
       // 等 openSession 完成首屏切换，避免在旧会话 DOM 里误判。
+      const initialDelayMs = Number.isFinite(settings.initialDelayMs) ? settings.initialDelayMs : JUMP_INITIAL_DELAY_MS
       await sleep(initialDelayMs)
+      if (generation !== jumpGeneration) return false
+
+      // —— 快路径：轮次轨道 ——
+      let railClicked = false
+      try {
+        railClicked = await clickTurnRail(targetTurn, {
+          ...settings,
+          railAbort: function () { return generation !== jumpGeneration },
+        })
+      } catch (error) {
+        debugLog('rail: 快路径异常，回退慢路径', String(error))
+      }
+      if (generation !== jumpGeneration) return false
+
+      let railMiss = ''
+      if (railClicked) {
+        const wait = await waitRailTurn(targetTurn, targetSessionId, settings, generation)
+        if (wait.row !== null) {
+          await revealRow(wait.row, wait.scroller)
+          flash(wait.row)
+          logJumpDone('rail', targetTurn, startedAt)
+          return true
+        }
+        const railTimeoutMs = Number.isFinite(settings.railTimeoutMs) ? settings.railTimeoutMs : RAIL_POLL_TIMEOUT_MS
+        railMiss = '轨道点击后 ' + Math.max(1, Math.round(railTimeoutMs / 1000)) + 's 内目标轮未出现'
+        debugLog('rail: 点击后目标轮未出现，回退逐页回溯', { turn: targetTurn, waitedMs: wait.elapsed })
+      } else {
+        debugLog('rail: 未找到轮次轨道，直接走慢路径', { turn: targetTurn })
+      }
+
+      // —— 慢路径：scrollTop 置 0 逐页回溯 ——
+      const timeoutMs = Number.isFinite(settings.timeoutMs) ? settings.timeoutMs : JUMP_TIMEOUT_MS
+      const maxTries = Number.isFinite(settings.maxTries) ? settings.maxTries : JUMP_MAX_TRIES
+      const deadline = Date.now() + timeoutMs
 
       for (let attempt = 0; attempt < maxTries && Date.now() < deadline; attempt += 1) {
         if (generation !== jumpGeneration) return false
 
         const scroller = findScroller()
-        if (typeof window !== 'undefined' && window.__DSJ_DEBUG__ === true) {
-          let sessionAttr = null
-          let rows = -1
-          try {
-            sessionAttr = scroller === null ? null : (scroller.closest('[data-conversation-session]') || {}).getAttribute?.('data-conversation-session') ?? null
-            rows = scroller === null ? -1 : scroller.querySelectorAll('[data-chat-turn]').length
-          } catch (error) { /* ignore */ }
-          console.log('[dsh-search-jump] attempt', attempt, {
-            hasScroller: scroller !== null,
-            sessionAttr: sessionAttr,
-            want: targetSessionId,
-            rowCount: rows,
-            scrollTop: scroller === null ? null : scroller.scrollTop,
-          })
-        }
+        debugLog('scroll attempt', {
+          attempt,
+          hasScroller: scroller !== null,
+          sessionAttr: scroller === null
+            ? null
+            : (typeof scroller.closest === 'function'
+                ? (scroller.closest('[data-conversation-session]')?.getAttribute?.('data-conversation-session') ?? null)
+                : null),
+          want: targetSessionId,
+          scrollTop: scroller === null ? null : scroller.scrollTop,
+          rowCount: countTurnRows(scroller),
+        })
         if (scroller !== null && isTargetSession(scroller, targetSessionId)) {
           const row = findTurnRow(scroller, targetTurn)
           if (row !== null) {
             // 目标一出现就停止轮询：先滚动、校验，再高亮。
             await revealRow(row, scroller)
             flash(row)
+            logJumpDone('scroll', targetTurn, startedAt)
             return true
           }
 
@@ -1163,20 +1608,44 @@ window.__ModuleLoader__.load({
         await sleep(Number.isFinite(settings.intervalMs) ? settings.intervalMs : jumpIntervalFor(attempt))
       }
 
+      lastJumpFailure = (railMiss !== '' ? railMiss : '未找到轮次轨道') +
+        '；翻到底仍未找到第 ' + targetTurn + ' 轮'
       console.warn(
         '[dsh-search-jump] 第 ' + targetTurn + ' 轮在 ' +
-        Math.round((Date.now() - startedAt) / 1000) + 's 内没有加载出来；' +
-        '可能命中已归档会话，或 DSH 的 [data-chat-turn]/[data-conversation-scroll] 契约已变化。',
+        Math.round((Date.now() - startedAt) / 1000) + 's 内没有加载出来（' + lastJumpFailure + '）；' +
+        '可能命中已归档会话，或 DSH 的轮次轨道 / [data-chat-turn] 契约已变化。',
       )
+      debugLog('jump failed', { turn: targetTurn, ms: Date.now() - startedAt, reason: lastJumpFailure })
       return false
     }
 
     /**
      * 跳转控制器：把「运行 → 成功 / 失败 → 重试」收成可测试的纯逻辑。
-     * @param {{jump: Function, openSession: Function, closePanel: Function, store: typeof jumpStore}} deps
+     * deps.getFailure / deps.clearFailure 可选：从 jumpToTurn 拿「卡在哪一步」的原因，
+     * 让面板横幅能显示「未找到轮次轨道 / 轨道点击后未出现 / 翻到底仍未找到」。
+     * @param {{jump: Function, openSession: Function, closePanel: Function, store: typeof jumpStore,
+     *   getFailure?: Function, clearFailure?: Function}} deps
      */
     function createJumpController (deps) {
       const store = deps.store
+
+      /** 读宿主给的失败原因；没有就用兜底文案。 */
+      function failureReason (fallback) {
+        try {
+          if (typeof deps.getFailure === 'function') {
+            const reason = deps.getFailure()
+            if (typeof reason === 'string' && reason !== '') return reason
+          }
+        } catch (error) { /* 忽略 */ }
+        return fallback
+      }
+
+      /** 新一轮跳转前清掉上一次的失败原因。 */
+      function clearReason () {
+        try {
+          if (typeof deps.clearFailure === 'function') deps.clearFailure()
+        } catch (error) { /* 忽略 */ }
+      }
 
       function markFailed (sessionId, turn, message, retries) {
         store.set({
@@ -1193,6 +1662,7 @@ window.__ModuleLoader__.load({
         const sessionId = typeof hit?.sessionId === 'string' ? hit.sessionId : ''
         const turn = Number(hit?.turn)
         if (sessionId === '' || !Number.isFinite(turn) || turn <= 0) return Promise.resolve(false)
+        clearReason()
         store.set({ status: 'running', sessionId, turn, message: '', retries: 0 })
         return Promise.resolve()
           .then(function () { return deps.jump(turn, { sessionId, ...options }) })
@@ -1200,7 +1670,7 @@ window.__ModuleLoader__.load({
             if (ok) {
               store.set({ status: 'idle', message: '' })
             } else {
-              markFailed(sessionId, turn, '目标轮次未在 15 秒内加载出来', 0)
+              markFailed(sessionId, turn, failureReason('跳转未完成：未找到轮次轨道，逐页回溯也没找到目标轮次'), 0)
             }
             return ok
           })
@@ -1223,12 +1693,20 @@ window.__ModuleLoader__.load({
           markFailed(state.sessionId, state.turn, '目标会话已不可打开', retries)
           return false
         }
+        clearReason()
         store.set({ status: 'running', message: '', retries })
         Promise.resolve()
           .then(function () { return deps.jump(state.turn, { sessionId: state.sessionId }) })
           .then(function (ok) {
             if (ok) store.set({ status: 'idle', message: '' })
-            else markFailed(state.sessionId, state.turn, '重试后目标轮次仍未加载', retries)
+            else {
+              markFailed(
+                state.sessionId,
+                state.turn,
+                '重试后仍未跳转到目标轮次：' + failureReason('未找到轮次轨道 / 目标轮次未加载'),
+                retries,
+              )
+            }
           })
           .catch(function (error) {
             console.warn('[dsh-search-jump] 重试跳转异常：', error)
@@ -1326,6 +1804,8 @@ window.__ModuleLoader__.load({
         openSession,
         closePanel,
         store: jumpStore,
+        getFailure: function () { return lastJumpFailure },
+        clearFailure: function () { lastJumpFailure = '' },
       })
 
       /** 点结果：关面板 → 开会话 → 跳到轮次；标题命中只打开会话。 */
@@ -1419,6 +1899,18 @@ window.__ModuleLoader__.load({
       // 仅给 scripts/check.mjs 做算法冒烟，不参与 DSH 生命周期。
       __test: {
         jumpToTurn: jumpToTurn,
+        clickTurnRail: clickTurnRail,
+        findRailScroller: findRailScroller,
+        railLabelTurn: railLabelTurn,
+        waitRailTurn: waitRailTurn,
+        lastJumpFailure: function () { return lastJumpFailure },
+        railConfig: {
+          tickPx: RAIL_TICK_PX,
+          scrollTries: RAIL_SCROLL_TRIES,
+          scrollStepPx: RAIL_SCROLL_STEP_PX,
+          pollTimeoutMs: RAIL_POLL_TIMEOUT_MS,
+          pollIntervalMs: RAIL_POLL_INTERVAL_MS,
+        },
         findTurnRow: findTurnRow,
         isTargetSession: isTargetSession,
         jumpIntervalFor: jumpIntervalFor,
