@@ -87,7 +87,7 @@ dsh plugin --profile desktop add "C:\path\to\dsh-search-jump"
 ## DSH 升级时的兼容性维护
 
 1. 看 DSH 发版说明里的 `docs/upgrade-guide/`，确认这三处有没有变：
-   - `ctx.sessionQuery.searchSessions` / `searchEvents` 的签名
+   - `ctx.sessionQuery.searchSessions` / `searchEvents` 的签名，尤其 `searchEvents` 的 `limit` 上限（默认 100）与 `nextCursor` 语义（v0.4 的会话命中 LRU 会按会话拼整份列表）
    - `sidebar.panellist` 与 `main` 插槽的注册方式
    - 会话 DOM 的 `data-chat-turn`、`data-conversation-scroll` 标记
 2. 改 `package.json` 的 `engines.dsh` 范围

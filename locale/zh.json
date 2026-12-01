@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "搜索跳转",
-    "description": "跨会话全文搜索；点击结果打开会话并自动跳到命中的那一轮。"
+    "description": "跨会话全文搜索；命中级分页、滚动加载不漏结果；点击结果打开会话并跳到命中的那一轮。"
   },
   "ui": {
     "app.title": "搜索跳转",
@@ -14,12 +14,12 @@
     "scope.title": "标题",
     "scope.all": "全部",
     "status.searching": "搜索中…",
-    "status.done": "共 {count} 条结果 / {sessions} 个会话（每会话最多 {perSession} 条）",
+    "status.done": "已加载 {count} 条命中 / {sessions} 个会话",
     "status.scrollMore": "向下滚动加载更多",
     "status.noMore": "没有更多了",
     "status.loadingMore": "正在加载…",
     "status.loadMoreError": "加载失败：{error}",
-    "status.autoPaused": "已自动扫描 3 页，暂未找到更多结果",
+    "status.autoPaused": "已连续扫描 3 页，暂未找到更多命中",
     "action.retry": "重试",
     "action.continue": "继续搜索",
     "status.idle": "输入关键词后回车；当前范围：{scope}",
@@ -35,7 +35,8 @@
     "badge.turn": "第 {turn} 轮",
     "badge.title": "标题命中",
     "badge.unknown": "轮次未知",
-    "group.count": "{count} 条",
+    "group.count": "共 {count} 条命中",
+    "group.truncated": "（已达单会话上限）",
     "retry.banner": "跳到第 {turn} 轮失败：{message}",
     "retry.action": "重试",
     "retry.dismiss": "关闭",

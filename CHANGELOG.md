@@ -4,6 +4,36 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-01
+
+### Added
+
+- **命中级分页**：`sort=time` 的 `pageSize` 改为**每页命中条数**（默认 25，夹在 1–100），一页可跨多个会话，也可只取某会话的前 K 条。
+- cursor 记录“当前会话在时间序列表中的位置 + 该会话内已返回的命中偏移”，并带 `q`/`scope`/`sort`/`pageSize`/`perSession` 签名。
+- 进程内 LRU 命中缓存：按 `sessionId` 缓存整份命中列表，带会话修订指纹（`updatedAt`/`createdAt`/live 序号）+ TTL 10 分钟 + 容量 200，同一会话跨请求不重复 `searchEvents`。
+- `maxEvents` 参数（默认 2000，夹在 1–20000）：单请求最多遍历的命中事件数，超限时返回已有结果 + `nextCursor` 继续。
+- 响应新增 `scannedEvents`（本次实际遍历的命中数），分组新增可选 `hitTotal`（该会话命中总数）与 `hitTruncated`（会话命中数超过单会话上限）。
+- `health` 新增 `paging: "hit"`、`maxPageSize`、`maxPerSession`、`maxSessionHits`、`sessionHitCache{capacity,ttlMs,size}`、`defaultMaxEvents`。
+- 自检新增：30 条命中分 5 页的“不重不漏”不变式、cursor 签名重置、LRU 复用与容量/淘汰、事件数保护、跨会话切页、组内追加合并。
+
+### Changed
+
+- `perSession` 语义改为“**单次请求内**单会话最多返回多少条”（默认 20，夹在 1–50），不再是硬截断；下一页继续返回该会话剩余命中。
+- 组内排序改为：先取到该会话的整份命中列表并按事件时间/`seq` 升序排序，再按偏移切片，所以续页命中追加到组末尾也不会乱序。
+- 客户端组头显示“共 N 条命中”，随加载增长；结果按 `sessionId` 合并，新页命中追加到已有组末尾（不再重排，已渲染的行不会跳动）。
+- cursor 版本升到 2；参数变化或 cursor 非法时返回首屏并置 `cursorReset: true`。
+- 会话被删除时按 `updatedAt` 跳到更旧会话；新会话插到 cursor 锚点之前时本次分页跳过；锚点会话命中变少时旧偏移安全跳过。
+
+### Fixed
+
+- 同一会话里第 `perSession` 条之后的命中不再被永久丢弃（v0.3 的分页粒度是会话组，会漏）。
+
+### Compatibility
+
+- `sort=relevance` 保留 v0.2 行为：`searchSessions` 候选顺序、`groups`/`hits`、无游标分页。
+- 顶层 `hits` 字段保留；旧客户端可忽略新增分页字段。
+- `perSession` 默认值从 5 提升到 20、上限从 10 提升到 50（两种 sort 共用同一个参数）。
+
 ## [0.3.0] - 2026-12-01
 
 ### Added

@@ -117,6 +117,8 @@ async function runHostChecks () {
     failSearchSessions: false,
     failEventSessions: new Set(),
     ignoreEventLimit: false,
+    // 模拟 dsh-session-query-sqlite 的 maxLimit：limit 超限抛 SESSION_QUERY_INVALID_LIMIT。
+    maxEventLimit: 100,
   }
 
   const routes = []
@@ -177,8 +179,21 @@ async function runHostChecks () {
         if (state.failEventSessions.has(request.sessionId)) {
           throw new Error('模拟会话内搜索故障')
         }
+        const limit = request.limit ?? 20
+        if (limit > state.maxEventLimit) {
+          const failure = new Error(
+            `session-search limit must be an integer between 1 and ${state.maxEventLimit}`,
+          )
+          failure.code = 'SESSION_QUERY_INVALID_LIMIT'
+          throw failure
+        }
         const all = state.events[request.sessionId] ?? []
-        const items = state.ignoreEventLimit ? all : all.slice(0, request.limit ?? 20)
+        let offset = 0
+        if (typeof request.cursor === 'string' && request.cursor !== '') {
+          offset = JSON.parse(Buffer.from(request.cursor, 'base64url').toString('utf8')).offset
+        }
+        const items = state.ignoreEventLimit ? all : all.slice(offset, offset + limit)
+        const nextOffset = offset + items.length
         const candidate = state.candidates.find((item) => item.header.id === request.sessionId)
         const record = state.records.find((item) => item.header.id === request.sessionId)
         return {
@@ -187,7 +202,14 @@ async function runHostChecks () {
             cwd: candidate?.header?.cwd ?? record?.header?.cwd ?? '',
           },
           items,
-          nextCursor: undefined,
+          // 与 SessionSearchPage 契约一致：只有还有下一页时才带 nextCursor。
+          ...(state.ignoreEventLimit === false && items.length > 0 && nextOffset < all.length
+            ? {
+                nextCursor: Buffer
+                  .from(JSON.stringify({ v: 1, offset: nextOffset }), 'utf8')
+                  .toString('base64url'),
+              }
+            : {}),
         }
       },
       async readTitleSnapshots (ids) {
@@ -370,8 +392,8 @@ async function runHostChecks () {
 
   resetCalls()
   const perSessionHigh = await call('/search-jump/api/search?q=alpha&limit=1&perSession=99&sort=relevance')
-  check(perSessionHigh.json?.perSession === 10, 'perSession=99 夹到 10')
-  check(state.calls.events[0]?.limit === 10, 'searchEvents 收到 limit=10')
+  check(perSessionHigh.json?.perSession === 50, 'perSession=99 夹到 50（v0.4 上限）')
+  check(state.calls.events[0]?.limit === 50, 'searchEvents 收到 limit=50')
   check(perSessionHigh.json?.total === 1, 'limit=1 只返回 1 条')
 
   resetCalls()
@@ -381,12 +403,12 @@ async function runHostChecks () {
 
   resetCalls()
   const perSessionDefault = await call('/search-jump/api/search?q=alpha&limit=1&sort=relevance')
-  check(perSessionDefault.json?.perSession === 5, 'perSession 默认 = 5')
-  check(state.calls.events[0]?.limit === 5, 'searchEvents 默认 limit=5')
+  check(perSessionDefault.json?.perSession === 20, 'perSession 默认 = 20')
+  check(state.calls.events[0]?.limit === 20, 'searchEvents 默认 limit=20')
 
   resetCalls()
   const perSessionBad = await call('/search-jump/api/search?q=alpha&limit=2&perSession=abc&sort=relevance')
-  check(perSessionBad.json?.perSession === 5, 'perSession 非法值回退 5')
+  check(perSessionBad.json?.perSession === 20, 'perSession 非法值回退 20')
 
   resetCalls()
   state.ignoreEventLimit = true
@@ -457,85 +479,296 @@ async function runHostChecks () {
   )
   state.failEventSessions.clear()
 
-  // ================================================================ 时间序
-  section('Host · sort=time 分页')
-  setTimeScenario()
+  // ============================================================== 命中级分页
+  section('Host · sort=time 命中级分页')
 
-  const first = await call('/search-jump/api/search?q=alpha&pageSize=2&scanLimit=10')
-  check(first.json?.ok === true && first.json?.sort === 'time', '默认 sort=time')
-  check(state.calls.sessions.length === 0, '时间序不调用 searchSessions')
-  check(first.json?.groups?.length === 2, 'pageSize=2 返回 2 个会话组')
+  /** 单会话 30 条命中的夹具；事件数组故意打乱，用来验证 Host 会按时间重排。 */
+  function setHitScenario () {
+    const order = []
+    for (let seq = 30; seq > 0; seq -= 2) order.push(seq)
+    for (let seq = 29; seq > 0; seq -= 2) order.push(seq)
+    state.records = [makeRecord('h-big', 'C:/big', 10)]
+    state.updatedAt = { 'h-big': 900 }
+    state.events = {
+      'h-big': order.map((seq) => makeEvent(
+        seq,
+        seq % 2 === 0 ? 'user/message' : 'assistant/message',
+        'hit ' + seq,
+        seq * 1000,
+      )),
+    }
+    state.starts = { 'h-big': [0] }
+    state.titles = { 'h-big': { title: 'Hit big', eventSeq: 31, updatedAt: 900 } }
+    state.candidates = []
+    state.liveSessions.clear()
+    state.failSearchSessions = false
+    state.failEventSessions.clear()
+    state.ignoreEventLimit = false
+    state.maxEventLimit = 100
+    resetCalls()
+    host.__test.clearCaches()
+  }
+
+  /** 多会话夹具：c-a 5 条（最新）、c-b 3 条、c-c 1 条。 */
+  function setCrossScenario () {
+    state.records = [
+      makeRecord('c-a', 'C:/a', 30),
+      makeRecord('c-b', 'C:/b', 20),
+      makeRecord('c-c', 'C:/c', 10),
+    ]
+    state.updatedAt = { 'c-a': 300, 'c-b': 200, 'c-c': 100 }
+    state.events = {
+      'c-a': [1, 2, 3, 4, 5].map((seq) => makeEvent(seq, 'user/message', 'a ' + seq, seq * 10)),
+      'c-b': [1, 2, 3].map((seq) => makeEvent(seq, 'user/message', 'b ' + seq, seq * 10)),
+      'c-c': [makeEvent(1, 'user/message', 'c 1', 10)],
+    }
+    state.starts = { 'c-a': [0], 'c-b': [0], 'c-c': [0] }
+    state.titles = {
+      'c-a': { title: 'A cross', eventSeq: 6, updatedAt: 300 },
+      'c-b': { title: 'B cross', eventSeq: 4, updatedAt: 200 },
+      'c-c': { title: 'C cross', eventSeq: 2, updatedAt: 100 },
+    }
+    state.candidates = []
+    state.liveSessions.clear()
+    state.failSearchSessions = false
+    state.failEventSessions.clear()
+    state.ignoreEventLimit = false
+    state.maxEventLimit = 100
+    resetCalls()
+    host.__test.clearCaches()
+  }
+
+  /** 反复跟随 nextCursor 直到 hasMore=false。 */
+  async function drain (baseUrl, guardLimit = 40) {
+    const pages = []
+    let cursor = null
+    for (let guard = 0; guard < guardLimit; guard += 1) {
+      const url = cursor === null ? baseUrl : baseUrl + '&cursor=' + encodeURIComponent(cursor)
+      const body = await call(url)
+      pages.push(body.json)
+      if (body.json?.hasMore !== true) return pages
+      check(
+        typeof body.json?.nextCursor === 'string' && body.json.nextCursor !== '',
+        `第 ${pages.length} 页给出 nextCursor`,
+      )
+      if (typeof body.json?.nextCursor !== 'string') return pages
+      cursor = body.json.nextCursor
+    }
+    check(false, '分页在守卫上限内结束（疑似死循环）')
+    return pages
+  }
+
+  function seqsOf (pages) {
+    return pages.flatMap((page) => (page?.hits ?? []).map((hit) => hit.eventSeq))
+  }
+
+  // —— 不变式：30 条命中、pageSize=6，分 5 页拉完，不重不漏 ——
+  setHitScenario()
+  const hitPages = await drain('/search-jump/api/search?q=hit&pageSize=6&perSession=20&scanLimit=20')
+  const hitSeqs = seqsOf(hitPages)
+  check(hitPages.length === 5, '30 条命中分 5 页拉完')
+  check(hitSeqs.length === 30, '五页合计 30 条命中')
+  check(new Set(hitSeqs).size === 30, '五页命中无重复（并集等于全集）')
   check(
-    first.json.groups.map((group) => group.sessionId).join(',') === 't-b,t-c',
-    '组间按 updatedAt 倒序（t-b 900 > t-c 800）',
+    hitSeqs.join(',') === Array.from({ length: 30 }, (_, index) => index + 1).join(','),
+    '会话内按事件时间/seq 升序（后端返回的是相关度乱序）',
   )
-  check(first.json.groups[0]?.updatedAt === 900, '组带会话 updatedAt')
+  check(hitPages.every((page) => page?.hits?.length === 6), '每页正好 6 条命中')
+  check(hitPages.at(-1)?.hasMore === false && hitPages.at(-1)?.nextCursor === null, '最后一页 hasMore=false')
+  check(hitPages.every((page) => page?.scanned === 1), '每页只扫描 1 个会话')
   check(
-    first.json.groups[0].hits.map((hit) => hit.time).join(',') === '10,20,30',
+    state.calls.events.filter((request) => request.sessionId === 'h-big').length === 1,
+    '同一会话跨 5 页只查 1 次 searchEvents（LRU 复用）',
+  )
+  check(
+    state.calls.events.every((request) => (request.limit ?? 0) <= 100),
+    'searchEvents 的 limit 不超过后端 maxLimit=100',
+  )
+
+  // —— cursor 结构：版本 / 签名 / 锚点 / 会话内偏移 ——
+  const decodeOf = (text) => JSON.parse(Buffer.from(text, 'base64url').toString('utf8'))
+  const hitCursor = decodeOf(hitPages[0].nextCursor)
+  check(hitCursor.v === 2, 'cursor 版本 = 2（v0.4 命中级）')
+  check(typeof hitCursor.sig === 'string' && hitCursor.sig.includes('"hit"'), 'cursor 记录查询签名')
+  check(hitCursor.anchor?.id === 'h-big', 'cursor 锚点 = 当前会话')
+  check(
+    hitCursor.pending?.[0]?.[0] === 'h-big' && hitCursor.pending[0][1] === 6,
+    'cursor 记录会话内已返回命中偏移 = 6',
+  )
+
+  // —— cursor 签名：q/scope/sort/pageSize/perSession 任一变化都重置 ——
+  const sigCursor = encodeURIComponent(hitPages[0].nextCursor)
+  const sigQuery = await call('/search-jump/api/search?q=other&pageSize=6&perSession=20&cursor=' + sigCursor)
+  check(
+    sigQuery.json?.cursorReset === true && sigQuery.json?.hits?.[0]?.eventSeq === 1,
+    '查询词变化 → cursorReset 并回到首屏',
+  )
+  const sigPage = await call('/search-jump/api/search?q=hit&pageSize=7&perSession=20&cursor=' + sigCursor)
+  check(
+    sigPage.json?.cursorReset === true && sigPage.json?.hits?.[0]?.eventSeq === 1,
+    'pageSize 变化 → 重置到首屏',
+  )
+  const sigPer = await call('/search-jump/api/search?q=hit&pageSize=6&perSession=21&cursor=' + sigCursor)
+  check(sigPer.json?.cursorReset === true && sigPer.json?.hits?.[0]?.eventSeq === 1, 'perSession 变化 → 重置到首屏')
+  const sigScope = await call('/search-jump/api/search?q=hit&pageSize=6&perSession=20&scope=all&cursor=' + sigCursor)
+  check(sigScope.json?.cursorReset === true, 'scope 变化 → 重置')
+  const sigRelevance = await call('/search-jump/api/search?q=hit&sort=relevance&cursor=' + sigCursor)
+  check(
+    sigRelevance.json?.cursorReset === true && sigRelevance.json?.nextCursor === null,
+    'sort 变化 → 重置；相关度模式不分页',
+  )
+  const sigBroken = await call('/search-jump/api/search?q=hit&pageSize=6&perSession=20&cursor=not-a-cursor')
+  check(sigBroken.json?.cursorReset === true && sigBroken.json?.ok === true, '非法 cursor 安全重置')
+  check(sigBroken.json?.hits?.[0]?.eventSeq === 1, '非法 cursor 从第一页开始')
+
+  // —— LRU：同参重放不重复查，会话修订变化才失效 ——
+  setHitScenario()
+  const lruFirst = await call('/search-jump/api/search?q=hit&pageSize=6&perSession=20')
+  resetCalls()
+  const lruSecond = await call('/search-jump/api/search?q=hit&pageSize=6&perSession=20')
+  check(state.calls.events.length === 0, '同参重放命中 LRU：0 次 searchEvents')
+  check(
+    seqsOf([lruFirst.json]).join(',') === seqsOf([lruSecond.json]).join(','),
+    'LRU 命中后首屏结果一致',
+  )
+  state.updatedAt['h-big'] = 950
+  resetCalls()
+  await call('/search-jump/api/search?q=hit&pageSize=6&perSession=20')
+  check(
+    state.calls.events.filter((request) => request.sessionId === 'h-big').length === 1,
+    '会话修订（updatedAt）变化后缓存失效并重查',
+  )
+
+  // —— LRU 容量 / TTL / 淘汰顺序（直接操作内部缓存） ——
+  const constants = host.__test.constants
+  check(constants.sessionHitCacheMax === 200, 'LRU 容量常量 = 200')
+  check(constants.sessionHitTtlMs === 10 * 60 * 1000, 'LRU TTL 常量 = 10 分钟')
+  host.__test.clearCaches()
+  for (let index = 0; index < 250; index += 1) {
+    host.__test.cachePut('cap-' + index, {
+      at: Date.now(), fingerprint: 'f', hits: [], complete: true, truncated: false, cwd: '',
+    })
+  }
+  check(host.__test.sessionHitCache.size === 200, 'LRU 写入 250 条后只保留 200 条')
+  check(host.__test.sessionHitCache.has('cap-0') === false, 'LRU 淘汰最久未用条目')
+  check(host.__test.sessionHitCache.has('cap-249') === true, 'LRU 保留最新条目')
+  host.__test.cacheGet('cap-50')
+  host.__test.cachePut('cap-new', {
+    at: Date.now(), fingerprint: 'f', hits: [], complete: true, truncated: false, cwd: '',
+  })
+  check(
+    host.__test.sessionHitCache.has('cap-51') === false && host.__test.sessionHitCache.has('cap-50') === true,
+    'cacheGet 刷新 LRU 顺序',
+  )
+
+  // —— 最大遍历事件数保护 ——
+  setHitScenario()
+  const budgetPages = await drain('/search-jump/api/search?q=hit&pageSize=25&perSession=20&maxEvents=1')
+  const budgetSeqs = seqsOf(budgetPages)
+  check(budgetPages[0]?.hits?.length === 20, 'maxEvents=1 时首屏按 perSession=20 收口')
+  check(budgetPages[0]?.hasMore === true && typeof budgetPages[0]?.nextCursor === 'string', '预算耗尽仍给 nextCursor')
+  check(budgetPages[0]?.scannedEvents === 30, 'scannedEvents 记录本次实际遍历的命中数')
+  check(budgetSeqs.length === 30 && new Set(budgetSeqs).size === 30, '预算耗尽后继续跟随 cursor 仍拿全 30 条')
+
+  setCrossScenario()
+  const scanBudget = await call('/search-jump/api/search?q=alpha&pageSize=25&perSession=20&maxEvents=1')
+  check(scanBudget.json?.hits?.length === 5, 'maxEvents 保护：预算耗尽后不再扫描后续会话')
+  check(scanBudget.json?.hasMore === true && scanBudget.json?.scanned === 1, '预算耗尽：只扫描 1 个会话且有续页')
+  const scanBudgetRest = await drain('/search-jump/api/search?q=alpha&pageSize=25&perSession=20&scanLimit=20')
+  check(seqsOf(scanBudgetRest).length === 9, '下一轮（预算重置）能拿全 3 个会话共 9 条')
+
+  // —— 跨会话切页：一页可跨多个会话，perSession 只限单页内单会话占比 ——
+  setCrossScenario()
+  const crossPages = await drain('/search-jump/api/search?q=alpha&pageSize=3&perSession=2&scanLimit=20')
+  const crossIds = crossPages.flatMap((page) => (page?.hits ?? []).map((hit) => hit.sessionId + '#' + hit.eventSeq))
+  check(crossPages.length === 3, 'pageSize=3 时 9 条命中分 3 页')
+  check(crossIds.length === 9 && new Set(crossIds).size === 9, '跨会话分页无重复、无遗漏')
+  check(
+    crossPages.every((page) => (page?.groups ?? []).every((group) => group.hits.length <= 2)),
+    '单页内同一会话最多 perSession=2 条',
+  )
+  check(
+    crossPages[0]?.groups?.map((group) => group.sessionId).join(',') === 'c-a,c-b',
+    '组间按 updatedAt 倒序（c-a 300 > c-b 200）',
+  )
+  check(
+    crossPages.every((page) => (page?.groups ?? []).every((group) => (
+      group.hits.every((hit, index) => index === 0 || (hit.time >= group.hits[index - 1].time))
+    ))),
     '组内按事件时间升序',
   )
-  check(first.json?.total === 5, 'pageSize 是分组数，不是命中条数')
-  check(first.json?.hasMore === true && typeof first.json?.nextCursor === 'string', '第一页有 nextCursor')
-  check(first.json?.scanned === 2, 'scanned 记录本次扫描会话数')
-
-  const firstCursor = encodeURIComponent(first.json.nextCursor)
-  const second = await call('/search-jump/api/search?q=alpha&pageSize=2&scanLimit=10&cursor=' + firstCursor)
-  check(second.json?.ok === true, '第二页 ok')
   check(
-    second.json.groups.map((group) => group.sessionId).join(',') === 't-a,t-e',
-    '第二页从 cursor 继续（跳过空命中 t-d）',
-  )
-  check(second.json?.hasMore === false && second.json?.nextCursor === null, '最后一页 hasMore=false')
-  check(
-    second.json.groups.find((group) => group.sessionId === 't-a')?.hits.length === 5,
-    '时间序 perSession 默认 = 5',
-  )
-  check(
-    first.json.groups.concat(second.json.groups)
-      .map((group) => group.sessionId)
-      .filter((id, index, list) => list.indexOf(id) === index).length === 4,
-    '两页会话分组无重复',
+    crossPages.flatMap((page) => (page?.groups ?? []).map((group) => group.sessionId)).join(',') ===
+      'c-a,c-b,c-a,c-b,c-a,c-b,c-c',
+    '同一会话的后续命中追加在原组之后，不重复组头',
   )
 
-  // 会话删除：lastId 不存在时按 lastUpdatedAt 继续。
+  // —— 会话删除：锚点会话消失后跳到更旧的会话，不报错不重复 ——
+  setCrossScenario()
+  const delPage = await call('/search-jump/api/search?q=alpha&pageSize=3&perSession=2&scanLimit=20')
+  const delCursor = encodeURIComponent(delPage.json.nextCursor)
+  state.records = state.records.filter((record) => record.header.id !== 'c-a')
+  const delNext = await call('/search-jump/api/search?q=alpha&pageSize=3&perSession=2&scanLimit=20&cursor=' + delCursor)
+  check(delNext.json?.ok === true, '锚点会话被删除后 cursor 仍可用')
+  check((delNext.json?.hits ?? []).every((hit) => hit.sessionId !== 'c-a'), '已删除会话不再返回')
+  check((delNext.json?.hits ?? []).some((hit) => hit.sessionId === 'c-b'), '删除后继续返回更旧会话的命中')
+
+  // —— 新会话插到锚点之前：本次分页跳过，不重复 ——
+  setCrossScenario()
+  const insPage = await call('/search-jump/api/search?q=alpha&pageSize=3&perSession=2&scanLimit=20')
+  const insCursor = encodeURIComponent(insPage.json.nextCursor)
+  state.records.push(makeRecord('c-new', 'C:/new', 40))
+  state.updatedAt['c-new'] = 1000
+  state.events['c-new'] = [makeEvent(1, 'user/message', 'new 1', 1)]
+  const insNext = await call('/search-jump/api/search?q=alpha&pageSize=3&perSession=2&scanLimit=20&cursor=' + insCursor)
+  check(
+    (insNext.json?.hits ?? []).every((hit) => hit.sessionId !== 'c-new'),
+    '锚点之前新插入的会话本次分页跳过',
+  )
+  check(insNext.json?.ok === true, '插入新会话后分页不报错')
+
+  // —— 锚点会话变短：旧偏移安全跳过，不越界不报错 ——
+  setCrossScenario()
+  const shrinkPage = await call('/search-jump/api/search?q=alpha&pageSize=3&perSession=2&scanLimit=20')
+  const shrinkCursor = encodeURIComponent(shrinkPage.json.nextCursor)
+  state.events['c-a'] = []
+  state.updatedAt['c-a'] = 400
+  const shrinkNext = await call('/search-jump/api/search?q=alpha&pageSize=3&perSession=2&scanLimit=20&cursor=' + shrinkCursor)
+  check(shrinkNext.json?.ok === true, '锚点会话命中变少后不报错')
+  check((shrinkNext.json?.hits ?? []).every((hit) => hit.sessionId !== 'c-a'), '变短会话的旧偏移被安全跳过')
+
+  // —— 缓存被清空（进程重启 / LRU 淘汰）后继续分页：仍不重复 ——
+  setCrossScenario()
+  const coldPage = await call('/search-jump/api/search?q=alpha&pageSize=3&perSession=2&scanLimit=20')
+  const coldCursor = encodeURIComponent(coldPage.json.nextCursor)
+  host.__test.clearCaches()
+  const coldNext = await call('/search-jump/api/search?q=alpha&pageSize=3&perSession=2&scanLimit=20&cursor=' + coldCursor)
+  const coldIds = (coldNext.json?.hits ?? []).map((hit) => hit.sessionId + '#' + hit.eventSeq)
+  const coldFirstIds = (coldPage.json?.hits ?? []).map((hit) => hit.sessionId + '#' + hit.eventSeq)
+  check(coldIds.every((id) => coldFirstIds.includes(id) === false), '缓存清空后续页不与首屏重复')
+  check(coldIds.length === 3, '缓存清空后仍按偏移继续取 3 条')
+
+  // —— 锚点会话持续报错：跳过它，不能让 cursor 原地打转 ——
+  setCrossScenario()
+  const failPage = await call('/search-jump/api/search?q=alpha&pageSize=3&perSession=2&scanLimit=20')
+  const failCursor = encodeURIComponent(failPage.json.nextCursor)
+  host.__test.clearCaches()
+  state.failEventSessions.add('c-a')
+  const failNext = await call('/search-jump/api/search?q=alpha&pageSize=3&perSession=2&scanLimit=20&cursor=' + failCursor)
+  check(failNext.json?.ok === true, '锚点会话持续报错时整页仍 ok')
+  check(
+    (failNext.json?.hits ?? []).every((hit) => hit.sessionId !== 'c-a'),
+    '报错会话被跳过，其余会话继续返回',
+  )
+  check(
+    failNext.json?.hasMore === false && (failNext.json?.hits ?? []).length === 3,
+    '报错会话不会让分页原地打转（本次直接走到结尾）',
+  )
+  state.failEventSessions.clear()
+
+  // —— 空页推进：scanLimit=1 时一页只扫一个会话 ——
   setTimeScenario()
-  const delFirst = await call('/search-jump/api/search?q=alpha&pageSize=2&scanLimit=10')
-  const delCursor = encodeURIComponent(delFirst.json.nextCursor)
-  state.records = state.records.filter((record) => record.header.id !== 't-c')
-  const delNext = await call('/search-jump/api/search?q=alpha&pageSize=2&scanLimit=10&cursor=' + delCursor)
-  check(delNext.json?.ok === true, '会话删除后 cursor 仍可用')
-  check(
-    delNext.json.groups.every((group) => group.sessionId !== 't-c') &&
-      delNext.json.groups.map((group) => group.sessionId).join(',') === 't-a,t-e',
-    'lastId 删除后按 updatedAt 继续，不重复也不报错',
-  )
-
-  // 新会话插入到 cursor 之前：快照式分页本次跳过它，不重复已加载组。
-  setTimeScenario()
-  const insFirst = await call('/search-jump/api/search?q=alpha&pageSize=2&scanLimit=10')
-  const insCursor = encodeURIComponent(insFirst.json.nextCursor)
-  state.records.push(makeRecord('t-new', 'C:/new', 60))
-  state.updatedAt['t-new'] = 1000
-  const insNext = await call('/search-jump/api/search?q=alpha&pageSize=2&scanLimit=10&cursor=' + insCursor)
-  check(
-    insNext.json?.groups?.every((group) => group.sessionId !== 't-new') &&
-      insNext.json?.groups?.map((group) => group.sessionId).join(',') === 't-a,t-e',
-    '新会话插到 cursor 之前时本次分页跳过，不重复组头',
-  )
-
-  // cursor 签名不匹配 / 格式错误：重置到第一页并标记 cursorReset。
-  setTimeScenario()
-  const sigFirst = await call('/search-jump/api/search?q=alpha&pageSize=2&scanLimit=10')
-  const sigCursor = encodeURIComponent(sigFirst.json.nextCursor)
-  const sigReset = await call('/search-jump/api/search?q=other&pageSize=2&scanLimit=10&cursor=' + sigCursor)
-  check(sigReset.json?.cursorReset === true, '查询变更导致 cursor 重置')
-  check(sigReset.json?.groups?.[0]?.sessionId === 't-b', '重置后从第一页开始')
-
-  const badCursor = await call('/search-jump/api/search?q=alpha&pageSize=2&cursor=not-a-cursor')
-  check(badCursor.json?.cursorReset === true && badCursor.json?.ok === true, '非法 cursor 安全重置')
-
-  // 空页推进：scanLimit=1 时第一页无命中也要给新 cursor。
-  setTimeScenario()
+  host.__test.clearCaches()
   state.events['t-b'] = []
   state.events['t-c'] = []
   const empty1 = await call('/search-jump/api/search?q=alpha&pageSize=1&scanLimit=1')
@@ -548,8 +781,9 @@ async function runHostChecks () {
   const empty4 = await call('/search-jump/api/search?q=alpha&pageSize=1&scanLimit=1&cursor=' + encodeURIComponent(empty3.json.nextCursor))
   check(empty4.json?.groups?.[0]?.sessionId === 't-a', '第四个空页后命中 t-a')
 
-  // 标题时间序：不查 FTS，按 updatedAt 扫描。
+  // —— 标题范围：不查 FTS，一页仍是命中条数 ——
   setTimeScenario()
+  host.__test.clearCaches()
   resetCalls()
   const timeTitle = await call('/search-jump/api/search?q=time&scope=title&pageSize=2&scanLimit=10')
   check(state.calls.sessions.length === 0 && state.calls.events.length === 0, '时间序标题模式不查 FTS')
@@ -558,30 +792,59 @@ async function runHostChecks () {
     '标题时间序按 updatedAt 倒序',
   )
   check(timeTitle.json?.hits?.every((hit) => hit.role === 'title' && hit.turn === 0), '标题命中结构正确')
+  const titlePages = await drain('/search-jump/api/search?q=time&scope=title&pageSize=2&scanLimit=10')
+  const titleIds = titlePages.flatMap((page) => (page?.hits ?? []).map((hit) => hit.sessionId))
+  check(titlePages.length === 3, '标题范围 5 条命中分 3 页')
+  check(titleIds.length === 5 && new Set(titleIds).size === 5, '标题范围分页不重不漏')
+  check(
+    titleIds.join(',') === 't-b,t-c,t-d,t-a,t-e',
+    '标题范围分页顺序沿用 updatedAt 倒序',
+  )
 
-  // 默认值和参数夹取。
-  const clamp = await call('/search-jump/api/search?q=alpha&pageSize=99&scanLimit=999&perSession=99')
-  check(clamp.json?.pageSize === 20, 'pageSize 夹到 20')
+  // —— 默认值与参数夹取 ——
+  const clamp = await call('/search-jump/api/search?q=alpha&pageSize=999&scanLimit=999&perSession=99&maxEvents=999999')
+  check(clamp.json?.pageSize === 100, 'pageSize 夹到 100')
   check(clamp.json?.scanLimit === 200, 'scanLimit 夹到 200')
-  check(clamp.json?.perSession === 10, 'perSession 夹到 10')
-  const clampLow = await call('/search-jump/api/search?q=alpha&pageSize=0&scanLimit=0&perSession=0')
-  check(clampLow.json?.pageSize === 1 && clampLow.json?.scanLimit === 1 && clampLow.json?.perSession === 1, '下限夹取到 1')
+  check(clamp.json?.perSession === 50, 'perSession 夹到 50')
+  check(clamp.json?.maxEvents === 20000, 'maxEvents 夹到 20000')
+  const clampLow = await call('/search-jump/api/search?q=alpha&pageSize=0&scanLimit=0&perSession=0&maxEvents=0')
+  check(
+    clampLow.json?.pageSize === 1 && clampLow.json?.scanLimit === 1 &&
+      clampLow.json?.perSession === 1 && clampLow.json?.maxEvents === 1,
+    '下限夹取到 1',
+  )
+  const defaults = await call('/search-jump/api/search?q=alpha')
+  check(
+    defaults.json?.pageSize === 25 && defaults.json?.perSession === 20 &&
+      defaults.json?.scanLimit === 40 && defaults.json?.maxEvents === 2000,
+    '分页默认值 pageSize=25 / perSession=20 / scanLimit=40 / maxEvents=2000',
+  )
   const badSort = await call('/search-jump/api/search?q=alpha&sort=bogus&pageSize=1')
   check(badSort.json?.sort === 'time', '非法 sort 回退 time')
 
   const emptyQuery = await call('/search-jump/api/search?q=%20%20&scope=all&perSession=99&cursor=bad')
   check(emptyQuery.json?.ok === true && emptyQuery.json?.hits?.length === 0, '空查询返回空结果')
-  check(emptyQuery.json?.scope === 'all' && emptyQuery.json?.perSession === 10, '空查询回显夹取参数')
+  check(emptyQuery.json?.scope === 'all' && emptyQuery.json?.perSession === 50, '空查询回显夹取参数')
   check(emptyQuery.json?.cursorReset === true, '空查询也标记非法 cursor')
 
   // ================================================================ health / 防护
   section('Host · health / 跨站防护')
   const health = await call('/search-jump/api/health')
   check(health.json?.ok === true && health.json?.service === 'dsh-search-jump', 'health 可用')
-  check(health.json?.version === '0.3.0', 'health 版本 = 0.3.0')
+  check(health.json?.version === '0.4.0', 'health 版本 = 0.4.0')
   check(health.json?.defaultSort === 'time', 'health defaultSort=time')
-  check(health.json?.defaultPageSize === 8 && health.json?.defaultPerSession === 5, 'health 默认分页参数')
+  check(
+    health.json?.defaultPageSize === 25 && health.json?.defaultPerSession === 20,
+    'health 默认分页参数（pageSize=25 / perSession=20）',
+  )
   check(health.json?.defaultScanLimit === 40, 'health defaultScanLimit=40')
+  check(health.json?.defaultMaxEvents === 2000, 'health defaultMaxEvents=2000')
+  check(health.json?.paging === 'hit', 'health paging=hit（命中级分页）')
+  check(health.json?.maxSessionHits === 500, 'health maxSessionHits=500')
+  check(
+    health.json?.sessionHitCache?.capacity === 200 && health.json?.sessionHitCache?.ttlMs === 600000,
+    'health 暴露 LRU 容量 200 / TTL 10 分钟',
+  )
   check(
     Array.isArray(health.json?.scopes) && ['dialog', 'title', 'all'].every((scope) => health.json.scopes.includes(scope)),
     'health 列出三种 scope',
@@ -706,6 +969,8 @@ async function runClientChecks () {
       test.scopeOptions.map((item) => item.value).join(',') === 'dialog,title,all',
     'Client 提供 dialog/title/all 三档 scope',
   )
+  check(test.pageSize === 25, 'Client 每页按命中条数取 25 条')
+  check(test.perSession === 20, 'Client perSession = 20（单页内单会话上限）')
 
   const fallbackGroups = test.groupsFromResponse?.({
     hits: [
@@ -740,8 +1005,34 @@ async function runClientChecks () {
   )
   check(merged?.length === 3, '同会话分组合并，不重复组头')
   check(merged[0]?.sessionId === 'a' && merged[0]?.hits?.length === 2, '同会话命中去重并追加')
-  check(merged[0]?.hits?.map((hit) => hit.eventSeq).join(',') === '2,3', '合并后组内按时间升序')
+  check(merged[0]?.hits?.map((hit) => hit.eventSeq).join(',') === '2,3', '新页命中追加到已有组末尾')
   check(merged?.map((group) => group.sessionId).join(',') === 'a,b,c', '合并后保持原有组顺序并追加新组')
+
+  // 命中级分页：同一会话的命中会跨页陆续到达，客户端只追加、不重排。
+  const grown = test.mergeGroups?.(merged, [
+    { sessionId: 'a', title: '', hits: [{ sessionId: 'a', eventSeq: 9, role: 'user', time: 90 }] },
+  ])
+  check(
+    grown?.[0]?.hits?.length === 3 && grown[0]?.hits?.[2]?.eventSeq === 9,
+    '后续页命中追加到组末尾，组头计数随之增长',
+  )
+  check(grown?.[1]?.hits?.length === 1, '其它组不受影响（不被清空或重排）')
+  const stable = test.mergeGroups?.(
+    [{ sessionId: 'a', hits: [{ sessionId: 'a', eventSeq: 5, role: 'user', time: 50 }] }],
+    [{ sessionId: 'a', hits: [{ sessionId: 'a', eventSeq: 4, role: 'user', time: 40 }] }],
+  )
+  check(
+    stable?.[0]?.hits?.map((hit) => hit.eventSeq).join(',') === '5,4',
+    '合并只追加不重排（已渲染的行不会跳动）',
+  )
+  const truncatedMerge = test.mergeGroups?.(
+    [{ sessionId: 'a', hits: [{ sessionId: 'a', eventSeq: 1, role: 'user', time: 10 }] }],
+    [{ sessionId: 'a', hitTotal: 40, hitTruncated: true, hits: [{ sessionId: 'a', eventSeq: 2, role: 'user', time: 20 }] }],
+  )
+  check(
+    truncatedMerge?.[0]?.hitTotal === 40 && truncatedMerge?.[0]?.hitTruncated === true,
+    '组级 hitTotal / hitTruncated 随合并保留',
+  )
 
   check(test.autoContinuePlan?.(0, true, false)?.autoContinue === true, '空页第 1 次自动续拉')
   check(test.autoContinuePlan?.(1, true, false)?.autoContinue === true, '空页第 2 次自动续拉')
@@ -935,7 +1226,7 @@ async function main () {
   section('Package')
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
   check(pkg.name === 'dsh-search-jump', 'package name = dsh-search-jump')
-  check(pkg.version === '0.3.0', 'package version = 0.3.0')
+  check(pkg.version === '0.4.0', 'package version = 0.4.0')
   check(pkg.type === 'module', 'package type = module')
   check(pkg.license === 'MIT', 'package license = MIT')
   check(pkg.main === './lib/index.js', 'package main 指向 lib/index.js')

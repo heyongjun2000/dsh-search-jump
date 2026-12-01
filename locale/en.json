@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Search & jump",
-    "description": "Full-text search across sessions; click a hit to open the session and jump to the matching turn."
+    "description": "Full-text search across sessions with hit-level paging that never drops matches; click a hit to open the session and jump to the matching turn."
   },
   "ui": {
     "app.title": "Search & jump",
@@ -14,12 +14,12 @@
     "scope.title": "Titles",
     "scope.all": "All",
     "status.searching": "Searching…",
-    "status.done": "{count} result(s) in {sessions} session(s) (up to {perSession} per session)",
+    "status.done": "{count} hit(s) loaded in {sessions} session(s)",
     "status.scrollMore": "Scroll down to load more",
     "status.noMore": "No more results",
     "status.loadingMore": "Loading…",
     "status.loadMoreError": "Failed to load: {error}",
-    "status.autoPaused": "Scanned 3 pages automatically without new results",
+    "status.autoPaused": "Scanned 3 pages automatically without new hits",
     "action.retry": "Retry",
     "action.continue": "Continue search",
     "status.idle": "Type a keyword and press Enter; scope: {scope}",
@@ -35,7 +35,8 @@
     "badge.turn": "Turn {turn}",
     "badge.title": "Title match",
     "badge.unknown": "Turn unknown",
-    "group.count": "{count} hit(s)",
+    "group.count": "{count} hit(s) in total",
+    "group.truncated": " (single-session cap reached)",
     "retry.banner": "Failed to jump to turn {turn}: {message}",
     "retry.action": "Retry",
     "retry.dismiss": "Dismiss",

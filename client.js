@@ -11,8 +11,10 @@ window.__ModuleLoader__.load({
     const PLUGIN_ID = 'dsh-search-jump'
     const API_SEARCH = '/search-jump/api/search'
     const SEARCH_LIMIT = 30
-    const PER_SESSION = 5
-    const PAGE_SIZE = 8
+    // 单次请求内单会话最多返回多少条命中（Host 侧同名参数）。
+    const PER_SESSION = 20
+    // 每页命中条数（不是会话数）。
+    const PAGE_SIZE = 25
     const SORT_MODE = 'time'
     const DEBOUNCE_MS = 250
     const JUMP_TIMEOUT_MS = 15000
@@ -305,7 +307,12 @@ window.__ModuleLoader__.load({
       return '没有找到含「' + query + '」的对话。'
     }
 
-    /** 合并新一页分组：同 sessionId 复用组头，命中去重并按时间升序。 */
+    /**
+     * 合并新一页分组：同 sessionId 复用组头，命中按“追加到组末尾”合并并去重。
+     *
+     * v0.4 起 Host 是命中级分页：同一会话的命中会跨多页陆续到达，且每页内部
+     * 已按事件时间升序排列，所以这里只追加、不重排——已经渲染出来的行不会跳动。
+     */
     function mergeGroups (existing, incoming) {
       const out = (Array.isArray(existing) ? existing : []).map(function (group) {
         return {
@@ -337,11 +344,11 @@ window.__ModuleLoader__.load({
           seen.add(key)
           target.hits.push(hit)
         }
-        target.hits.sort(function (left, right) {
-          return (left.time || 0) - (right.time || 0) ||
-            (left.eventSeq || 0) - (right.eventSeq || 0)
-        })
         if (!target.title && group.title) target.title = group.title
+        if (!Number.isFinite(target.hitTotal) && Number.isFinite(group.hitTotal)) {
+          target.hitTotal = group.hitTotal
+        }
+        if (group.hitTruncated === true) target.hitTruncated = true
       }
       return out
     }
@@ -695,7 +702,7 @@ window.__ModuleLoader__.load({
       let statusText = ''
       if (status === 'searching') statusText = '搜索中…'
       else if (status === 'done') {
-        statusText = '共 ' + totalHits + ' 条结果 / ' + groups.length + ' 个会话（每会话最多 ' + PER_SESSION + ' 条）'
+        statusText = '已加载 ' + totalHits + ' 条命中 / ' + groups.length + ' 个会话'
         if (hasMore && !autoPaused && loadMoreError === '' && !loadingMore) statusText += ' · 向下滚动加载更多'
       } else if (status === 'error') statusText = '搜索失败：' + error
       else statusText = '输入关键词后回车；当前范围：' + scopeLabel(scope)
@@ -814,21 +821,22 @@ window.__ModuleLoader__.load({
             : null,
           groups.length > 0
             ? React.createElement('div', { className: 'dsj-results' },
-              groups.map(function (group, groupIndex) {
+              groups.map(function (group) {
                 const groupHits = Array.isArray(group.hits) ? group.hits : []
+                const countText = '共 ' + groupHits.length + ' 条命中' +
+                  (group.hitTruncated === true ? '（已达单会话上限）' : '')
                 return React.createElement('section', {
-                  key: (group.sessionId ?? 'group') + ':' + groupIndex,
+                  key: group.sessionId ?? groupHits[0]?.sessionId ?? 'group',
                   className: 'dsj-group',
                 },
                 React.createElement('div', { className: 'dsj-group-head' },
                   React.createElement('span', { className: 'dsj-group-title' },
                     displayTitle({ title: group.title, sessionId: group.sessionId })),
-                  React.createElement('span', { className: 'dsj-group-count' },
-                    groupHits.length + ' 条'),
+                  React.createElement('span', { className: 'dsj-group-count' }, countText),
                 ),
                 groupHits.map(function (hit, hitIndex) {
                   return React.createElement(HitRow, {
-                    key: (hit.sessionId ?? 'hit') + ':' + (hit.eventSeq ?? hitIndex) + ':' + hitIndex,
+                    key: (hit.sessionId ?? 'hit') + ':' + (hit.eventSeq ?? hitIndex) + ':' + (hit.role ?? '') + ':' + hitIndex,
                     hit: hit,
                     query: query.trim(),
                     onOpen: props.onOpenHit,
@@ -1293,6 +1301,8 @@ window.__ModuleLoader__.load({
         mergeGroups: mergeGroups,
         autoContinuePlan: autoContinuePlan,
         createRequestTracker: createRequestTracker,
+        pageSize: PAGE_SIZE,
+        perSession: PER_SESSION,
       },
     }
   },
