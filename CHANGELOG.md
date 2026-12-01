@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-01
+
+### Fixed
+
+- **时间线（flat）视图永远显示空列表**：命中级分页把结果存进 latHits，但渲染分支只读 groups，因此 v0.5.0 的默认视图搜索后什么都看不到。
+- 空状态判定同步改为按当前视图取数量（lat 看 latHits.length，grouped 看 groups.length）。
+
 ## [0.5.0] - 2026-12-01
 
 ### Added

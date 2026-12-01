@@ -906,9 +906,18 @@ window.__ModuleLoader__.load({
               }, '关闭'),
             )
             : null,
-          groups.length > 0
+          (view === 'flat' ? flatHits.length > 0 : groups.length > 0)
             ? React.createElement('div', { className: 'dsj-results' },
-              groups.map(function (group) {
+              view === 'flat'
+                ? flatHits.map(function (hit, hitIndex) {
+                  return React.createElement(HitRow, {
+                    key: (hit.sessionId ?? 'hit') + ':' + (hit.eventSeq ?? hitIndex) + ':' + (hit.role ?? '') + ':' + hitIndex,
+                    hit: hit,
+                    query: query.trim(),
+                    onOpen: props.onOpenHit,
+                  })
+                })
+                : groups.map(function (group) {
                 const groupHits = Array.isArray(group.hits) ? group.hits : []
                 const countText = '共 ' + groupHits.length + ' 条命中' +
                   (group.hitTruncated === true ? '（已达单会话上限）' : '')
