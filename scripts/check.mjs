@@ -1133,7 +1133,7 @@ async function runHostChecks () {
   section('Host · health / 跨站防护')
   const health = await call('/search-jump/api/health')
   check(health.json?.ok === true && health.json?.service === 'dsh-search-jump', 'health 可用')
-  check(health.json?.version === '0.6.0', 'health 版本 = 0.6.0')
+  check(health.json?.version === '0.6.1', 'health 版本 = 0.6.0')
   check(health.json?.defaultSort === 'time', 'health defaultSort=time')
   check(
     health.json?.defaultPageSize === 25 && health.json?.defaultPerSession === 20,
@@ -1860,7 +1860,7 @@ async function main () {
   section('Package')
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
   check(pkg.name === 'dsh-search-jump', 'package name = dsh-search-jump')
-  check(pkg.version === '0.6.0', 'package version = 0.6.0')
+  check(pkg.version === '0.6.1', 'package version = 0.6.0')
   check(pkg.type === 'module', 'package type = module')
   check(pkg.license === 'MIT', 'package license = MIT')
   check(pkg.main === './lib/index.js', 'package main 指向 lib/index.js')

@@ -1,6 +1,6 @@
 {
   "name": "dsh-search-jump",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "DSH 跨会话全文搜索 + 点击结果跳到该会话对应轮次（零构建客户端插件）",
   "type": "module",
   "license": "MIT",
@@ -25,7 +25,8 @@
     "docs/PUBLISH.md",
     "README.md",
     "CHANGELOG.md",
-    "LICENSE"
+    "LICENSE",
+    "scripts/check-dsh-contract.mjs"
   ],
   "engines": {
     "dsh": ">=0.2.2-rc.1 <0.3.0-0",
@@ -64,6 +65,7 @@
   "author": "heyongjun2000",
   "scripts": {
     "check": "node scripts/check.mjs",
-    "prepack-check": "node scripts/prepack-check.mjs"
+    "prepack-check": "node scripts/prepack-check.mjs",
+    "check:contract": "node scripts/check-dsh-contract.mjs"
   }
 }

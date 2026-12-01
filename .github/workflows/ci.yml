@@ -32,3 +32,7 @@ jobs:
 
       - name: 发布前清单检查
         run: node scripts/prepack-check.mjs
+
+      # 没有 DSH 安装时该脚本会自动跳过（退出码 0），本地装了才真正校验契约
+      - name: DSH DOM 契约检查
+        run: node scripts/check-dsh-contract.mjs

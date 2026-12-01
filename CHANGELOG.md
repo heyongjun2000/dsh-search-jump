@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-01
+
+### Added
+
+- scripts/check-dsh-contract.mjs：直接读 DSH 安装目录的 pp.asar，检查跳转依赖的 7 项 DOM/文案契约（data-conversation-scroll、data-conversation-session、data-chat-turn、utton[data-index]、	urnNavigation.jump、中文「跳转到第/加载并跳转到第」）。找不到安装目录时自动跳过，可在 CI 与无 DSH 的机器上运行。
+- CI 增加该步骤（本地有 DSH 时会真正校验）。
+
 ## [0.6.0] - 2026-12-01
 
 ### Added

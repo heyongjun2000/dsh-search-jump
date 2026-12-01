@@ -326,8 +326,29 @@ cursor 版本为 3（v0.4.1 把会话内偏移改成了**倒序**下标，旧版
 cd dsh-search-jump
 node scripts/check.mjs
 node scripts/prepack-check.mjs
+node scripts/check-dsh-contract.mjs   # 需要本机装有 DSH，否则自动跳过
 ```
 
 当前结果：`check.mjs` **344 项通过，0 项失败**；`prepack-check.mjs` **全部检查通过**（纯本地假 ctx / 假 DOM，无网络、无真实 DSH）。
+
+### DSH 契约检查
+
+跳转依赖四处**非公开**的 DOM/文案契约，DSH 升级时最容易碎：
+
+| 契约 | 用途 |
+|---|---|
+| `[data-conversation-scroll]` | 会话滚动容器 |
+| `[data-conversation-session]` | 判断是否已切到目标会话 |
+| `[data-chat-turn="N"]` | 定位目标轮次的消息行 |
+| `button[data-index]` + `aria-label`「跳转到第 N 轮」/「加载并跳转到第 N 轮」 | 轮次轨道快路径 |
+
+`node scripts/check-dsh-contract.mjs` 会直接读 `app.asar` 校验这些标记是否仍在；**找不到 DSH 安装时跳过**（退出码 0），所以 GitHub Actions 上也能跑。DSH 升级后先跑它，红了就说明要跟着改选择器。
+
+可用 `DSH_INSTALL_DIR` 指定安装路径（默认 `D:\deepseek harness\resources\app.asar\dsh`）：
+
+```powershell
+$env:DSH_INSTALL_DIR="$env:LOCALAPPDATA\Programs\dsh\node_modules\@deepseek-ai\dsh"
+node scripts/check-dsh-contract.mjs
+```
 
 > 环境禁止 Node 子进程用管道捕获 stdio（`spawnSync` 会 EPERM），因此 `check.mjs` 用等价物：Host 走动态 `import()`（ESM 解析），Client 走 `vm.Script`（只解析不执行）。单独 `node --check lib/index.js` 与 `node --check client.js` 也都通过。
