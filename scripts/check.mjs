@@ -1758,7 +1758,8 @@ async function runClientChecks () {
   if (typeof test.SearchPage === 'function') {
     const idleTree = test.SearchPage({ onClose: () => {}, onOpenHit: () => {}, onRetryJump: () => {} })
     check(idleTree?.args?.[0] === 'section', 'SearchPage 能构造页面根节点')
-    check(findElements(idleTree, 'dsj-scope').length === 4, 'SearchPage 渲染 3 个 scope 按钮 + 归档开关')
+    check(findElements(idleTree, 'dsj-scope').length === 3, 'SearchPage 渲染 3 个 scope 按钮')
+    check(findElements(idleTree, 'dsj-filter').length === 1, '归档是独立复选框，不混进 scope 按钮组')
     check(findElements(idleTree, 'dsj-sentinel').length === 1, 'SearchPage 渲染底部 sentinel')
     const defaultUseState = fakeReact.useState
     let stateIndex = 0

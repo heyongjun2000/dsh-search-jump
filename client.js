@@ -73,6 +73,8 @@ window.__ModuleLoader__.load({
       '.dsj-scope:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.1))}',
       '.dsj-scope-active{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 55%,transparent);background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 14%,transparent);color:var(--dsw-alias-brand-primary,#4d6bfe)}',
       '.dsj-views{display:flex;gap:6px;align-items:center;margin-top:8px}',
+      '.dsj-filter{display:inline-flex;align-items:center;gap:7px;margin-top:10px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#888);cursor:pointer;user-select:none}',
+      '.dsj-filter input{width:14px;height:14px;margin:0;accent-color:var(--dsw-alias-brand-primary,#4d6bfe);cursor:pointer}',
       '.dsj-view{height:28px;padding:0 12px;border-radius:999px;border:1px solid color-mix(in srgb,var(--dsw-alias-label-tertiary,#888) 26%,transparent);background:transparent;color:var(--dsw-alias-label-secondary,inherit);font:inherit;font-size:12px;cursor:pointer}',
       '.dsj-view:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.1))}',
       '.dsj-view-active{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 55%,transparent);background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 14%,transparent);color:var(--dsw-alias-brand-primary,#4d6bfe)}',
@@ -905,13 +907,17 @@ window.__ModuleLoader__.load({
               'aria-pressed': active,
               onClick: function () { setScope(option.value) },
             }, option.label)
-          }), React.createElement('button', {
-            type: 'button',
-            className: 'dsj-scope' + (withArchived ? ' dsj-scope-active' : ''),
-            'aria-pressed': withArchived,
-            title: '默认不搜索归档会话；开启后连归档内容一起搜',
-            onClick: function () { setWithArchived(!withArchived) },
-          }, withArchived ? '含归档' : '不含归档')),
+          })),
+          React.createElement('label', {
+            className: 'dsj-filter',
+            title: '默认不搜索归档会话；勾选后连归档内容一起搜',
+          },
+          React.createElement('input', {
+            type: 'checkbox',
+            checked: withArchived,
+            onChange: function (event) { setWithArchived(event.target.checked) },
+          }),
+          React.createElement('span', null, '包含已归档会话')),
           React.createElement('p', {
             className: 'dsj-status' + (status === 'error' ? ' dsj-status-error' : ''),
             role: status === 'error' ? 'alert' : 'status',
