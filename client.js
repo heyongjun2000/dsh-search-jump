@@ -463,6 +463,7 @@ window.__ModuleLoader__.load({
       params.set('sort', SORT_MODE)
       params.set('view', options.view ?? DEFAULT_VIEW)
       params.set('archived', options.archived === true ? 'include' : 'exclude')
+      params.set('dedupe', options.dedupe === true ? '1' : '0')
       params.set('perSession', String(PER_SESSION))
       params.set('pageSize', String(PAGE_SIZE))
       params.set('limit', String(SEARCH_LIMIT))
@@ -495,6 +496,7 @@ window.__ModuleLoader__.load({
       const [scope, setScope] = React.useState('dialog')
       const [view, setView] = React.useState(DEFAULT_VIEW)
       const [withArchived, setWithArchived] = React.useState(false)
+      const [mergeDuplicates, setMergeDuplicates] = React.useState(false)
       const [groups, setGroups] = React.useState([])
       const [flatHits, setFlatHits] = React.useState([])
       const [truncated, setTruncated] = React.useState(false)
@@ -519,6 +521,7 @@ window.__ModuleLoader__.load({
       const scopeRef = React.useRef('dialog')
       const viewRef = React.useRef(DEFAULT_VIEW)
       const archivedRef = React.useRef(false)
+      const dedupeRef = React.useRef(false)
       const cursorRef = React.useRef(null)
       const hasMoreRef = React.useRef(false)
       const loadingRef = React.useRef(false)
@@ -596,6 +599,7 @@ window.__ModuleLoader__.load({
                 scope: scopeRef.current,
                 view: viewRef.current,
                 archived: archivedRef.current,
+                dedupe: dedupeRef.current,
                 cursor,
                 signal: controller === null ? undefined : controller.signal,
               })
@@ -655,6 +659,7 @@ window.__ModuleLoader__.load({
         scopeRef.current = activeScope
         viewRef.current = activeView
         archivedRef.current = withArchived
+        dedupeRef.current = mergeDuplicates
         cursorRef.current = null
         hasMoreRef.current = false
         loadingRef.current = false
@@ -683,6 +688,7 @@ window.__ModuleLoader__.load({
             scope: activeScope,
             view: activeView,
             archived: withArchived,
+            dedupe: mergeDuplicates,
             cursor: null,
             signal: controller === null ? undefined : controller.signal,
           })
@@ -715,6 +721,7 @@ window.__ModuleLoader__.load({
         scopeRef.current = scope
         viewRef.current = view
         archivedRef.current = withArchived
+        dedupeRef.current = mergeDuplicates
         cursorRef.current = null
         hasMoreRef.current = false
         loadingRef.current = false
@@ -747,7 +754,7 @@ window.__ModuleLoader__.load({
             timerRef.current = null
           }
         }
-      }, [query, scope, view, withArchived, loadFirstPage])
+      }, [query, scope, view, withArchived, mergeDuplicates, loadFirstPage])
 
       // 结果底部 sentinel：进入视野就加载下一页。
       React.useEffect(function () {
@@ -927,6 +934,16 @@ window.__ModuleLoader__.load({
             onChange: function (event) { setWithArchived(event.target.checked) },
           }),
           React.createElement('span', null, '包含已归档会话')),
+          React.createElement('label', {
+            className: 'dsj-filter',
+            title: '默认每个分支都是独立结果（与网页版一致）；勾选后把内容完全相同的分支合并成一条',
+          },
+          React.createElement('input', {
+            type: 'checkbox',
+            checked: mergeDuplicates,
+            onChange: function (event) { setMergeDuplicates(event.target.checked) },
+          }),
+          React.createElement('span', null, '合并重复分支结果')),
           React.createElement('p', {
             className: 'dsj-status' + (status === 'error' ? ' dsj-status-error' : ''),
             role: status === 'error' ? 'alert' : 'status',

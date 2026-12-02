@@ -117,6 +117,7 @@ Host 只注册**同源 GET**，客户端从渲染进程 `fetch` 相对路径（�
 | `q` | 空 | 查询词，trim 后截到 200 字符；空串直接返回空结果 |
 | `scope` | `dialog` | `dialog` / `title` / `all`；非法值回退 `dialog` |
 | `archived` | `exclude` | `exclude`（默认，不搜归档）/ `include`（含归档） |
+| `dedupe` | `0` | `0`（默认，每个分支独立返回）/ `1`（按家族合并逐字相同的命中） |
 | `sort` | `time` | `time` / `relevance`；非法值回退 `time` |
 | `view` | `flat` | 仅 `sort=time`：`flat`（时间线，全局时间倒序）/ `grouped`（按会话分组）；非法值回退 `flat` |
 | `pageSize` | `25` | **每页命中条数**，夹在 1–100 |
