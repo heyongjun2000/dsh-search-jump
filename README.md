@@ -84,6 +84,12 @@ https://gcore.jsdelivr.net/gh/heyongjun2000/dsh-search-jump@main/market/index.js
 
 索引是本仓库的 [market/index.json](market/index.json)，格式为 DSH 插件市场索引格式 1（已用官方 `parseMarketIndex` 校验）。
 
+索引里的安装源是 **npm**（`dsh-search-jump@latest`），国内会自动走镜像，不需要代理。也可以直接：
+
+```powershell
+npm i -g dsh-search-jump --registry=https://registry.npmmirror.com
+```
+
 ### 方式二：从本地目录安装
 
 > 本包已以软链接方式装进 profile；改文件后刷新页面即可生效，**不要重启进程**。下面只给首次安装用。
