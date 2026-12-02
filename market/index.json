@@ -1,0 +1,67 @@
+{
+  "format": 1,
+  "title": {
+    "zh": "新中智能软件 · 插件索引",
+    "en": "Xinzhong Smart Software · Plugin Index"
+  },
+  "description": {
+    "zh": "新中互联网科技团队（新中互科）· 新中信息技术业务线 发布的 DeepSeek Harness 插件",
+    "en": "DeepSeek Harness plugins published by Xinzhong Internet Technology Team"
+  },
+  "metadata": {
+    "categories": {
+      "search": {
+        "title": {
+          "zh": "搜索与检索",
+          "en": "Search and retrieval"
+        }
+      }
+    },
+    "labels": {},
+    "sortKeys": {}
+  },
+  "plugins": [
+    {
+      "name": "dsh-search-jump",
+      "title": {
+        "zh": "搜索跳转",
+        "en": "Search Jump"
+      },
+      "description": {
+        "zh": "跨会话全文搜索，点结果直接滚到命中轮次并高亮那一句；支持搜索折叠的工具调用与输出。",
+        "en": "Full-text search across all sessions; clicking a hit scrolls to that turn and highlights the matched passage."
+      },
+      "author": "新中互联网科技团队（新中互科）· 新中信息技术",
+      "homepage": "https://github.com/heyongjun2000/dsh-search-jump",
+      "repository": {
+        "url": "https://github.com/heyongjun2000/dsh-search-jump"
+      },
+      "metadata": {
+        "category": "search",
+        "keywords": [
+          "search",
+          "全文搜索",
+          "会话检索",
+          "jump",
+          "history"
+        ],
+        "labels": [],
+        "sortKeys": {}
+      },
+      "versions": [
+        {
+          "version": "0.7.5",
+          "publishTimestamp": 1796210144,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/heyongjun2000/dsh-search-jump",
+            "commit": "e6a4207538ba1522ac83b1171f81517bd3bcb4a9"
+          },
+          "engines": {
+            "dsh": ">=0.2.0"
+          }
+        }
+      ]
+    }
+  ]
+}
