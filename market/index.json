@@ -53,12 +53,10 @@
           "version": "0.7.5",
           "publishTimestamp": 1796210144,
           "source": {
-            "type": "git",
-            "url": "https://github.com/heyongjun2000/dsh-search-jump",
-            "commit": "e6a4207538ba1522ac83b1171f81517bd3bcb4a9"
+            "type": "npm"
           },
           "engines": {
-            "dsh": ">=0.2.0"
+            "dsh": ">=0.2.2-rc.1 <0.3.0-0"
           }
         }
       ]

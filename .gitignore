@@ -17,3 +17,6 @@ Thumbs.db
 
 # 打包产物
 *.tgz
+
+# npm 本地缓存（CI/本机校验用）
+.npm-cache/
