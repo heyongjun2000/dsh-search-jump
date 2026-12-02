@@ -63,6 +63,8 @@ window.__ModuleLoader__.load({
       '.dsj-input{flex:1 1 auto;min-width:0;height:42px;padding:0 14px;border-radius:10px;border:1px solid color-mix(in srgb,var(--dsw-alias-label-tertiary,#888) 30%,transparent);background:var(--dsw-alias-bg-base,Canvas);color:inherit;font:inherit;font-size:14px;outline:none}',
       '.dsj-input::placeholder{color:var(--dsw-alias-label-tertiary,#999)}',
       '.dsj-input:focus{border-color:var(--dsw-alias-brand-primary,#4d6bfe);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 18%,transparent)}',
+      // type=search 的原生清除按钮会和我们自己的 × 重影，隐藏原生那个。
+      '.dsj-input::-webkit-search-cancel-button,.dsj-input::-webkit-search-decoration{-webkit-appearance:none;appearance:none;display:none}',
       '.dsj-action{flex:none;height:42px;padding:0 16px;border-radius:10px;border:1px solid color-mix(in srgb,var(--dsw-alias-label-tertiary,#888) 30%,transparent);background:transparent;color:inherit;font:inherit;font-size:13px;cursor:pointer}',
       '.dsj-action:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12))}',
       '.dsj-action:disabled{opacity:.5;cursor:default}',
