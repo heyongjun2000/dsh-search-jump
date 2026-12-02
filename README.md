@@ -67,10 +67,13 @@
 2. 点 **添加索引源**，填入：
 
 ```text
-https://raw.githubusercontent.com/heyongjun2000/dsh-search-jump/main/market/index.json
+https://gh-proxy.com/https://raw.githubusercontent.com/heyongjun2000/dsh-search-jump/main/market/index.json
 ```
 
 3. 索引里会出现「**搜索跳转**」，点安装即可。
+
+> 上面是 GitHub 的加速地址。如果你的网络能直连 `raw.githubusercontent.com`，也可以换成：
+> `https://raw.githubusercontent.com/heyongjun2000/dsh-search-jump/main/market/index.json`
 
 索引是本仓库的 [market/index.json](market/index.json)，格式为 DSH 插件市场索引格式 1（已用官方 `parseMarketIndex` 校验）。
 

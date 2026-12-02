@@ -2,6 +2,14 @@
 
 这个目录是 DSH 插件市场的索引源（格式 1），用户可以把它加到「插件 → 发现 → 添加索引源」里。
 
+加速地址（默认，国内可达）：
+
+```text
+https://gh-proxy.com/https://raw.githubusercontent.com/heyongjun2000/dsh-search-jump/main/market/index.json
+```
+
+直连地址（网络允许时更快）：
+
 ```text
 https://raw.githubusercontent.com/heyongjun2000/dsh-search-jump/main/market/index.json
 ```
@@ -30,7 +38,7 @@ https://raw.githubusercontent.com/heyongjun2000/dsh-search-jump/main/market/inde
 
 ```powershell
 # 需要 semver
-node validate.mjs market/index.json https://raw.githubusercontent.com/heyongjun2000/dsh-search-jump/main/market/index.json
+node validate.mjs market/index.json https://raw.githubusercontent.com/heyongjun2000/dsh-search-jump/main/market/index.json  # 校验只看内容，与取回地址无关
 ```
 
 验不过会报出 JSON 路径与违反的规则，例如 `$.plugins[0].versions[0].commit must be a lowercase 40-hex-digit commit SHA`。
