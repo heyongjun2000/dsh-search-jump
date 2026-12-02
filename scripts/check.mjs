@@ -1058,6 +1058,35 @@ async function runHostChecks () {
   state.archived = new Set()
   setFlatScenario()
 
+  // 家族合并：同一家族（parentSession 链同根）的逐字相同命中合成一条，并计数分支。
+  setFlatScenario(2)
+  state.rawEvents = {}
+  state.events = {
+    'branch-a': [makeEvent(1, 'assistant/message', 'same text about alpha')],
+    'branch-b': [makeEvent(1, 'assistant/message', 'same text about alpha')],
+    'branch-c': [makeEvent(1, 'assistant/message', 'different alpha content')],
+    'other-fam': [makeEvent(1, 'assistant/message', 'same text about alpha')],
+  }
+  state.records = [
+    { header: { id: 'branch-a', cwd: 'C:/a', parentSession: 'root-1' }, },
+    { header: { id: 'branch-b', cwd: 'C:/a', parentSession: 'root-1' } },
+    { header: { id: 'branch-c', cwd: 'C:/a', parentSession: 'root-1' } },
+    { header: { id: 'other-fam', cwd: 'C:/b' } },
+  ]
+  state.updatedAt = { 'branch-a': 400, 'branch-b': 300, 'branch-c': 200, 'other-fam': 100 }
+  state.candidates = []
+  host.__test.clearCaches()
+  const fam = await call('/search-jump/api/search?q=alpha&pageSize=50')
+  const famHits = fam.json?.hits ?? []
+  check(famHits.length === 3, '同家族逐字相同的命中合并为一条，不同内容/不同家族各自保留')
+  const merged = famHits.find((hit) => (hit.branchCount ?? 1) > 1)
+  check(merged?.branchCount === 2, '合并后的命中带 branchCount=2')
+  check(famHits.filter((hit) => hit.sessionId === 'branch-c').length === 1, '同分支不同内容不被合并')
+  check(famHits.some((hit) => hit.sessionId === 'other-fam'), '不同家族的相同文本不合并')
+  const unfiltered = await call('/search-jump/api/search?q=alpha&pageSize=50&dedupe=0')
+  check((unfiltered.json?.hits?.length ?? 0) === 4, 'dedupe=0 时保留全部命中')
+  setFlatScenario()
+
   // —— 分页切片：30 条分 3 页，不重不漏 ——
   setFlatScenario()
   const flatPages = await drain('/search-jump/api/search?q=alpha&pageSize=10&maxHits=2000&maxSessions=60')
@@ -1493,7 +1522,7 @@ async function runHostChecks () {
   section('Host · health / 跨站防护')
   const health = await call('/search-jump/api/health')
   check(health.json?.ok === true && health.json?.service === 'dsh-search-jump', 'health 可用')
-  check(health.json?.version === '0.7.1', 'health 版本 = 0.7.0')
+  check(health.json?.version === '0.7.2', 'health 版本 = 0.7.0')
   check(health.json?.defaultSort === 'time', 'health defaultSort=time')
   check(
     health.json?.defaultPageSize === 25 && health.json?.defaultPerSession === 20,
@@ -2270,7 +2299,7 @@ async function main () {
   section('Package')
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
   check(pkg.name === 'dsh-search-jump', 'package name = dsh-search-jump')
-  check(pkg.version === '0.7.1', 'package version = 0.7.0')
+  check(pkg.version === '0.7.2', 'package version = 0.7.0')
   check(pkg.type === 'module', 'package type = module')
   check(pkg.license === 'MIT', 'package license = MIT')
   check(pkg.main === './lib/index.js', 'package main 指向 lib/index.js')

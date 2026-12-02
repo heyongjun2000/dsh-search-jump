@@ -1,6 +1,6 @@
 {
   "name": "dsh-search-jump",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "description": "DSH 跨会话全文搜索 + 点击结果跳到该会话对应轮次（零构建客户端插件）",
   "type": "module",
   "license": "MIT",

@@ -290,6 +290,12 @@ window.__ModuleLoader__.load({
         React.createElement('span', { className: 'dsj-badge' }, roleLabel(hit.role)),
         React.createElement('span', { className: 'dsj-badge dsj-badge-turn' },
           isTitle ? '标题命中' : (hasTurn ? '第 ' + turn + ' 轮' : '轮次未知')),
+        Number(hit.branchCount) > 1
+          ? React.createElement('span', {
+            className: 'dsj-badge',
+            title: '同一对话的 ' + hit.branchCount + ' 个分支里都有这段内容',
+          }, hit.branchCount + ' 个分支')
+          : null,
       ),
       meta !== '' ? React.createElement('span', { className: 'dsj-hit-meta' }, meta) : null,
       React.createElement('span', { className: 'dsj-snippet' },
