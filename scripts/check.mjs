@@ -1058,37 +1058,6 @@ async function runHostChecks () {
   state.archived = new Set()
   setFlatScenario()
 
-  // 家族合并：同一家族（parentSession 链同根）的逐字相同命中合成一条，并计数分支。
-  setFlatScenario(2)
-  state.rawEvents = {}
-  state.events = {
-    'branch-a': [makeEvent(1, 'assistant/message', 'same text about alpha')],
-    'branch-b': [makeEvent(1, 'assistant/message', 'same text about alpha')],
-    'branch-c': [makeEvent(1, 'assistant/message', 'different alpha content')],
-    'other-fam': [makeEvent(1, 'assistant/message', 'same text about alpha')],
-  }
-  state.records = [
-    { header: { id: 'branch-a', cwd: 'C:/a', parentSession: 'root-1' }, },
-    { header: { id: 'branch-b', cwd: 'C:/a', parentSession: 'root-1' } },
-    { header: { id: 'branch-c', cwd: 'C:/a', parentSession: 'root-1' } },
-    { header: { id: 'other-fam', cwd: 'C:/b' } },
-  ]
-  state.updatedAt = { 'branch-a': 400, 'branch-b': 300, 'branch-c': 200, 'other-fam': 100 }
-  state.candidates = []
-  host.__test.clearCaches()
-  const fam = await call('/search-jump/api/search?q=alpha&pageSize=50')
-  const famHits = fam.json?.hits ?? []
-  // 默认与网页版一致：每个分支都是独立结果，即使内容逐字相同。
-  check(famHits.length === 4, '默认不合并：同家族不同分支各自返回')
-  check(famHits.every((hit) => hit.branchCount === undefined), '默认结果不带 branchCount')
-  const merged = await call('/search-jump/api/search?q=alpha&pageSize=50&dedupe=1')
-  const mergedHits = merged.json?.hits ?? []
-  check(mergedHits.length === 3, 'dedupe=1 时同家族逐字相同的命中合并为一条')
-  check(mergedHits.find((hit) => (hit.branchCount ?? 1) > 1)?.branchCount === 2, '合并后的命中带 branchCount=2')
-  check(mergedHits.filter((hit) => hit.sessionId === 'branch-c').length === 1, '同分支不同内容不被合并')
-  check(mergedHits.some((hit) => hit.sessionId === 'other-fam'), '不同家族的相同文本不合并')
-  setFlatScenario()
-
   // —— 分页切片：30 条分 3 页，不重不漏 ——
   setFlatScenario()
   const flatPages = await drain('/search-jump/api/search?q=alpha&pageSize=10&maxHits=2000&maxSessions=60')
@@ -1524,7 +1493,7 @@ async function runHostChecks () {
   section('Host · health / 跨站防护')
   const health = await call('/search-jump/api/health')
   check(health.json?.ok === true && health.json?.service === 'dsh-search-jump', 'health 可用')
-  check(health.json?.version === '0.7.3', 'health 版本 = 0.7.0')
+  check(health.json?.version === '0.7.4', 'health 版本 = 0.7.0')
   check(health.json?.defaultSort === 'time', 'health defaultSort=time')
   check(
     health.json?.defaultPageSize === 25 && health.json?.defaultPerSession === 20,
@@ -1790,7 +1759,7 @@ async function runClientChecks () {
     const idleTree = test.SearchPage({ onClose: () => {}, onOpenHit: () => {}, onRetryJump: () => {} })
     check(idleTree?.args?.[0] === 'section', 'SearchPage 能构造页面根节点')
     check(findElements(idleTree, 'dsj-scope').length === 3, 'SearchPage 渲染 3 个 scope 按钮')
-    check(findElements(idleTree, 'dsj-filter').length === 2, '归档与合并都是独立复选框，不混进 scope 按钮组')
+    check(findElements(idleTree, 'dsj-filter').length === 1, '归档是独立复选框，不混进 scope 按钮组')
     check(findElements(idleTree, 'dsj-sentinel').length === 1, 'SearchPage 渲染底部 sentinel')
     const defaultUseState = fakeReact.useState
     let stateIndex = 0
@@ -1802,7 +1771,7 @@ async function runClientChecks () {
     try {
       fakeReact.useState = initial => {
         const index = stateIndex++
-        return defaultUseState(index === 6 ? flatRows : index === 10 ? 'done' : initial)
+        return defaultUseState(index === 5 ? flatRows : index === 9 ? 'done' : initial)
       }
       const flatTree = test.SearchPage({})
       check(JSON.stringify(flatTree).includes('已加载 3 条命中 / 2 个会话'), '时间线计数使用实际命中，并按会话去重')
@@ -1810,7 +1779,7 @@ async function runClientChecks () {
       let truncIndex = 0
       fakeReact.useState = initial => {
         const index = truncIndex++
-        return defaultUseState(index === 6 ? flatRows : index === 7 ? true : index === 10 ? 'done' : initial)
+        return defaultUseState(index === 5 ? flatRows : index === 6 ? true : index === 9 ? 'done' : initial)
       }
       const truncTree = test.SearchPage({})
       const truncText = JSON.stringify(truncTree)
@@ -2301,7 +2270,7 @@ async function main () {
   section('Package')
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
   check(pkg.name === 'dsh-search-jump', 'package name = dsh-search-jump')
-  check(pkg.version === '0.7.3', 'package version = 0.7.0')
+  check(pkg.version === '0.7.4', 'package version = 0.7.0')
   check(pkg.type === 'module', 'package type = module')
   check(pkg.license === 'MIT', 'package license = MIT')
   check(pkg.main === './lib/index.js', 'package main 指向 lib/index.js')
