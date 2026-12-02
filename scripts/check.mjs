@@ -115,7 +115,7 @@ async function runHostChecks () {
     titles: {},
     updatedAt: {},
     liveSessions: new Set(),
-    calls: { sessions: [], events: [], titles: [], lists: 0 },
+    calls: { sessions: [], events: [], titles: [], lists: 0, reads: 0 },
     failSearchSessions: false,
     failEventSessions: new Set(),
     ignoreEventLimit: false,
@@ -174,7 +174,10 @@ async function runHostChecks () {
       async searchSessions (request) {
         state.calls.sessions.push(clone(request))
         if (state.failSearchSessions) throw new Error('模拟后端故障')
-        return { items: state.candidates.slice(0, request.limit ?? 20), nextCursor: undefined }
+        const pool = state.candidates.length > 0
+          ? state.candidates
+          : state.records.map((record) => ({ header: record.header }))
+        return { items: pool.slice(0, request.limit ?? 20), nextCursor: undefined }
       },
       async searchEvents (request) {
         state.calls.events.push(clone(request))
@@ -236,12 +239,15 @@ async function runHostChecks () {
         })
       },
       async readSession (sessionId) {
+        state.calls.reads += 1
         const starts = (state.starts[sessionId] ?? []).map((entry) => typeof entry === 'number'
           ? { seq: entry, type: 'turn/start' }
           : { seq: entry.seq, type: 'turn/start', data: { turn: entry.turn } })
         const messages = state.rawEvents[sessionId] ?? (state.events[sessionId] ?? []).map(item => {
-          // Existing paging fixtures supply preselected hits, independent of the query.
-          const content = [{ type: 'text', text: `${state.eventQueries.get(item) ?? ''} ${item.snippet}` }]
+          // 既有 fixtures 只提供命中列表、不区分查询词；正文里带上测试用到的词，
+          // 让「正文复核」不改变这些用例的语义（复核本身由专门的 rawEvents 用例覆盖）。
+          const text = `alpha hit beta other boom x zzz ${item.snippet}`
+          const content = [{ type: 'text', text }]
           const data = item.type === 'user/message' ? { content } : { message: { content } }
           return { ...item, data }
         })
@@ -255,7 +261,7 @@ async function runHostChecks () {
   }
 
   function resetCalls () {
-    state.calls = { sessions: [], events: [], titles: [], lists: 0 }
+    state.calls = { sessions: [], events: [], titles: [], lists: 0, reads: 0 }
   }
 
   function setDialogScenario () {
@@ -978,6 +984,7 @@ async function runHostChecks () {
   check(flatHits[0]?.time === 3000 && flatHits[29]?.time === 100, 'flat 从最新 3000 排到最旧 100')
 
   state.starts['f-c'] = [{ seq: 0, turn: 68 }, { seq: 10, turn: 69 }]
+  state.updatedAt['f-c'] = 99
   const refreshedTurns = await call('/search-jump/api/search?q=alpha&pageSize=100')
   check(refreshedTurns.json?.hits?.find(hit => hit.sessionId === 'f-c' && hit.eventSeq === 10)?.turn === 69,
     '重复查询仍读取当前轮次边界，并使用记录中的真实轮次号')
@@ -1004,7 +1011,24 @@ async function runHostChecks () {
   }
   const all = await call('/search-jump/api/search?q=alpha&scope=all&view=grouped')
   check(all.json?.hits?.length === 4, '同一会话切到全部模式仍可搜索工具参数')
+
+  // 正文缓存按会话复用：同一种视图下换关键词不再重读整份会话日志。
+  await call('/search-jump/api/search?q=alpha&scope=dialog&view=grouped')
+  resetCalls()
+  await call('/search-jump/api/search?q=Another&scope=dialog&view=grouped')
+  check(state.calls.reads === 0, `正文缓存命中：换关键词不重读会话日志（实际读 ${state.calls.reads} 次）`)
   delete state.rawEvents['f-a']
+  setFlatScenario()
+
+  // 候选预筛选：只扫「全局搜索说有命中」的会话，不再遍历整份会话列表。
+  setFlatScenario(2)
+  state.candidates = [makeCandidate('f-b', 'C:/b')]
+  const prefilt = await call('/search-jump/api/search?q=alpha&pageSize=100')
+  check(prefilt.json?.scannedSessions === 1, '候选预筛选：只扫描有命中的会话')
+  check(
+    (prefilt.json?.hits ?? []).every((hit) => hit.sessionId === 'f-b'),
+    '候选预筛选：不返回未命中会话的结果',
+  )
   setFlatScenario()
 
   // —— 分页切片：30 条分 3 页，不重不漏 ——
