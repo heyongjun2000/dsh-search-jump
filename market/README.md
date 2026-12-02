@@ -2,15 +2,17 @@
 
 这个目录是 DSH 插件市场的索引源（格式 1），用户可以把它加到「插件 → 发现 → 添加索引源」里。
 
-加速地址（默认，国内可达）：
+推荐地址（jsDelivr CDN，稳定）：
 
 ```text
-https://gh-proxy.com/https://raw.githubusercontent.com/heyongjun2000/dsh-search-jump/main/market/index.json
+https://gcore.jsdelivr.net/gh/heyongjun2000/dsh-search-jump@main/market/index.json
 ```
 
-直连地址（网络允许时更快）：
+备用地址（jsDelivr Fastly / GitHub 加速代理 / 直连）：
 
 ```text
+https://fastly.jsdelivr.net/gh/heyongjun2000/dsh-search-jump@main/market/index.json
+https://gh-proxy.com/https://raw.githubusercontent.com/heyongjun2000/dsh-search-jump/main/market/index.json
 https://raw.githubusercontent.com/heyongjun2000/dsh-search-jump/main/market/index.json
 ```
 
