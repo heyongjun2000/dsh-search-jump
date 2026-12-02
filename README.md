@@ -1,5 +1,9 @@
 # dsh-search-jump
 
+[![CI](https://github.com/heyongjun2000/dsh-search-jump/actions/workflows/ci.yml/badge.svg)](https://github.com/heyongjun2000/dsh-search-jump/actions/workflows/ci.yml)
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![version](https://img.shields.io/badge/version-0.7.5-blue.svg)](CHANGELOG.md)
+
 > **新中智能软件** · 新中互联网科技团队（新中互科） · 新中信息技术 业务线
 
 **把 DeepSeek 网页版的搜索，搬进 DeepSeek Harness —— 并且做得更准。**
