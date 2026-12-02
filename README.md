@@ -57,7 +57,8 @@
 | [locale/zh.json](locale/zh.json)、[locale/en.json](locale/en.json) | 插件管理器 `meta` + 面板/提示/分页文案的中英词条 |
 | [scripts/check.mjs](scripts/check.mjs) | 自检：命中级分页不变式、cursor 签名、LRU、事件数保护、跨会话切页、组内追加、相关度回归、跳转/重试 |
 | [scripts/prepack-check.mjs](scripts/prepack-check.mjs) | 发布前清单检查 |
-| [docs/PUBLISH.md](docs/PUBLISH.md) | 发布与维护指南 |
+| [docs/PUBLISH.md](docs/PUBLISH.md) | 首次发布与 GitHub 设置 |
+| [docs/RELEASING.md](docs/RELEASING.md) | 发版手册：npm 发布、索引更新、CDN 刷新、报错对照 |
 | [CHANGELOG.md](CHANGELOG.md) / [LICENSE](LICENSE) | 变更记录与 MIT 许可 |
 | [README.md](README.md) | 本文件 |
 
