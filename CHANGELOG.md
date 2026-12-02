@@ -2,6 +2,12 @@
 
 本文件记录 dsh-search-jump 的对外变更。写法遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.7.5] - 2026-12-02
+
+### Fixed
+
+- 时间线视图翻到底不显示「没有更多了」：判断条件用了 `groups.length`，而 flat 视图的命中不在 `groups` 里，导致该状态永远不出现。改为按命中总数判断。
+
 ## [Unreleased]
 
 ### Changed

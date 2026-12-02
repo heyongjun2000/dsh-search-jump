@@ -1,6 +1,6 @@
 {
   "name": "dsh-search-jump",
-  "version": "0.7.4",
+  "version": "0.7.5",
   "description": "把 DeepSeek 网页版的搜索搬进 DeepSeek Harness：跨会话全文搜索，点结果直接滚到命中轮次并高亮那一句（新中智能软件 · 新中互科）",
   "type": "module",
   "license": "MIT",

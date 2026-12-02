@@ -841,7 +841,8 @@ window.__ModuleLoader__.load({
           }, '继续搜索'))
       } else if (status === 'done' && hasMore) {
         sentinelContent = React.createElement('span', null, '向下滚动加载更多')
-      } else if (status === 'done' && groups.length > 0) {
+      } else if (status === 'done' && totalHits > 0) {
+        // 时间线视图没有 groups，必须按命中数判断，否则永远显示不出「没有更多了」。
         sentinelContent = React.createElement('span', null, '没有更多了')
       }
 
