@@ -1,7 +1,7 @@
 {
   "name": "dsh-search-jump",
   "version": "0.7.4",
-  "description": "DSH 跨会话全文搜索 + 点击结果跳到该会话对应轮次（新中智能软件 · 新中互联网科技团队（新中互科） 新中信息技术 业务线）",
+  "description": "把 DeepSeek 网页版的搜索搬进 DeepSeek Harness：跨会话全文搜索，点结果直接滚到命中轮次并高亮那一句（新中智能软件 · 新中互科）",
   "type": "module",
   "license": "MIT",
   "main": "./lib/index.js",
