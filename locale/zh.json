@@ -20,6 +20,7 @@
     "status.loadingMore": "正在加载…",
     "status.loadMoreError": "加载失败：{error}",
     "status.autoPaused": "已连续扫描 3 页，暂未找到更多命中",
+    "status.truncated": "结果可能不完整：已达到命中条数上限，可缩小范围或换一个关键词。",
     "action.retry": "重试",
     "action.continue": "继续搜索",
     "status.idle": "输入关键词后回车；当前范围：{scope}",

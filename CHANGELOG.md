@@ -2,7 +2,34 @@
 
 本文件记录 dsh-search-jump 的对外变更。写法遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [0.7.0] - 2026-12-02
+
+### Added
+
+- **flat 视图改成按需懒扫描 + 安全水位（watermark）增量分页**：查询状态保存 `sorted` 快照、`nextIndex`、`frontier`、`buffer`、`emitted`、`seekTarget`、`deliveredKeys`、`revisions`、`scanned`、`scannedEvents`、`failed` 等字段；按 `updatedAt` 倒序每批扫描 8 个会话（批内并发 4），只有 `time > frontier` 的命中才允许发出，跨页拼接严格 `time` 单调不增（同 `time` 按 `seq` 倒序）。
+- `scannedSessionsTotal`：flat 响应新增该查询状态**累计**扫描的会话数；`scannedSessions` 改为本次请求的实际扫描数。
+- 自检新增「不漏（200 会话 / 120 个有命中翻到底）」「严格跨页倒序」「首页懒扫描」「安全水位（含同 time 跨会话 tie）」「小扫描预算补齐」「修订失效重建不重不漏」「缓存清空 seek + 修订重建」「换 pageSize 续页」「截断提示文案」等用例（362 → 436 项）。
+
+### Changed
+
+- **`maxSessions` 语义改为「单请求会话扫描预算」**，默认从 60 调到 **40**，只影响一页的延迟，不再是会漏会话的总量上限；预算耗尽返回 `hasMore:true` + `nextCursor`，后续页继续扫描。
+- flat 缓存 key 改为 `(sort, q, scope, maxHits)`，不再包含 `maxSessions`/`pageSize`；flat cursor 签名也不含 `pageSize`，换页大小仍可续页（旧签名 cursor 会安全重置）。
+- `truncated` 只在 `maxHits` 真正截断命中时为 `true`；不再因为「只扫了前 N 个会话」置 `true`。`totalHits` 改为「已确认可安全发出的命中数」，会随扫描推进增长。
+- 已扫描会话修订变化时整份状态失效重建，并沿用 `deliveredKeys` 跳过已发出的命中，保证重建后跨页不重复。
+- 客户端顶部提示去掉「会话数上限」相关文案；`truncated` 仍显示「结果可能不完整」。
+- 移除 flat 的 `searchSessions` 候选预筛选（它可能漏掉排序靠后的会话，与完整性目标冲突）。
+
+### Compatibility
+
+- 请求参数、`hits`/`nextCursor`/`hasMore` 字段不变；flat cursor 仍是版本 4 的 `offset` 语义。
+- 旧版本生成的 flat cursor 因签名格式变化会被判定为非法并重置到首屏（安全）。
+
+## [0.6.1] - 2026-12-01
+
+### Added
+
+- scripts/check-dsh-contract.mjs：直接读 DSH 安装目录的 pp.asar，检查跳转依赖的 7 项 DOM/文案契约（data-conversation-scroll、data-conversation-session、data-chat-turn、utton[data-index]、	urnNavigation.jump、中文「跳转到第/加载并跳转到第」）。找不到安装目录时自动跳过，可在 CI 与无 DSH 的机器上运行。
+- CI 增加该步骤（本地有 DSH 时会真正校验）。
 
 ### Changed
 
@@ -11,13 +38,6 @@
 ### Fixed
 
 - 「对话」模式用用户消息和助手回复的正文复核索引结果，并从正文生成摘录。仅命中工具名称、调用参数或思考块的结果会被过滤。
-
-## [0.6.1] - 2026-12-01
-
-### Added
-
-- scripts/check-dsh-contract.mjs：直接读 DSH 安装目录的 pp.asar，检查跳转依赖的 7 项 DOM/文案契约（data-conversation-scroll、data-conversation-session、data-chat-turn、utton[data-index]、	urnNavigation.jump、中文「跳转到第/加载并跳转到第」）。找不到安装目录时自动跳过，可在 CI 与无 DSH 的机器上运行。
-- CI 增加该步骤（本地有 DSH 时会真正校验）。
 
 ## [0.6.0] - 2026-12-01
 

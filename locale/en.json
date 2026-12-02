@@ -20,6 +20,7 @@
     "status.loadingMore": "Loading…",
     "status.loadMoreError": "Failed to load: {error}",
     "status.autoPaused": "Scanned 3 pages automatically without new hits",
+    "status.truncated": "Results may be incomplete: the hit limit was reached. Narrow the scope or try another keyword.",
     "action.retry": "Retry",
     "action.continue": "Continue search",
     "status.idle": "Type a keyword and press Enter; scope: {scope}",

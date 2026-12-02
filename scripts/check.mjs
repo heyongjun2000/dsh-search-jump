@@ -925,12 +925,15 @@ async function runHostChecks () {
       prefix + ' ' + (index + 1),
       (index * 3 + offset) * 100,
     ))
+    // updatedAt 必须 >= 会话内最晚事件时间，惰性扫描的安全水位才成立：
+    // c 的命中最多到 count*300，因此 a/b/c 依次取 count*300+300/+200/+100。
+    const latest = count * 300
     state.records = [
       makeRecord('f-a', 'C:/a', 30),
       makeRecord('f-b', 'C:/b', 20),
       makeRecord('f-c', 'C:/c', 10),
     ]
-    state.updatedAt = { 'f-a': 300, 'f-b': 200, 'f-c': 100 }
+    state.updatedAt = { 'f-a': latest + 300, 'f-b': latest + 200, 'f-c': latest + 100 }
     state.events = {
       'f-a': build('a', 1),
       'f-b': build('b', 2),
@@ -938,9 +941,9 @@ async function runHostChecks () {
     }
     state.starts = { 'f-a': [0], 'f-b': [0], 'f-c': [0] }
     state.titles = {
-      'f-a': { title: 'Flat A', eventSeq: count + 1, updatedAt: 300 },
-      'f-b': { title: 'Flat B', eventSeq: count + 1, updatedAt: 200 },
-      'f-c': { title: 'Flat C', eventSeq: count + 1, updatedAt: 100 },
+      'f-a': { title: 'Flat A', eventSeq: count + 1, updatedAt: latest + 300 },
+      'f-b': { title: 'Flat B', eventSeq: count + 1, updatedAt: latest + 200 },
+      'f-c': { title: 'Flat C', eventSeq: count + 1, updatedAt: latest + 100 },
     }
     state.candidates = []
     state.liveSessions.clear()
@@ -984,7 +987,7 @@ async function runHostChecks () {
   check(flatHits[0]?.time === 3000 && flatHits[29]?.time === 100, 'flat 从最新 3000 排到最旧 100')
 
   state.starts['f-c'] = [{ seq: 0, turn: 68 }, { seq: 10, turn: 69 }]
-  state.updatedAt['f-c'] = 99
+  state.updatedAt['f-c'] = 3060
   const refreshedTurns = await call('/search-jump/api/search?q=alpha&pageSize=100')
   check(refreshedTurns.json?.hits?.find(hit => hit.sessionId === 'f-c' && hit.eventSeq === 10)?.turn === 69,
     '重复查询仍读取当前轮次边界，并使用记录中的真实轮次号')
@@ -1020,14 +1023,14 @@ async function runHostChecks () {
   delete state.rawEvents['f-a']
   setFlatScenario()
 
-  // 候选预筛选：只扫「全局搜索说有命中」的会话，不再遍历整份会话列表。
+  // 懒扫描不再依赖 searchSessions 的候选预筛选：候选列表为空/不全也不会漏会话。
   setFlatScenario(2)
   state.candidates = [makeCandidate('f-b', 'C:/b')]
-  const prefilt = await call('/search-jump/api/search?q=alpha&pageSize=100')
-  check(prefilt.json?.scannedSessions === 1, '候选预筛选：只扫描有命中的会话')
+  const noPrefilter = await call('/search-jump/api/search?q=alpha&pageSize=100')
+  check(noPrefilter.json?.scannedSessions === 3, '懒扫描不依赖候选预筛选：整份列表都参与扫描')
   check(
-    (prefilt.json?.hits ?? []).every((hit) => hit.sessionId === 'f-b'),
-    '候选预筛选：不返回未命中会话的结果',
+    new Set((noPrefilter.json?.hits ?? []).map((hit) => hit.sessionId)).size === 3,
+    '候选预筛选不全时仍返回全部会话的命中',
   )
   setFlatScenario()
 
@@ -1052,10 +1055,13 @@ async function runHostChecks () {
     flatPages[1]?.scanned === 0 && flatPages[1]?.scannedEvents === 0,
     'flat 缓存命中页不再扫描会话（scanned=0）',
   )
-  check(flatPages[2]?.scannedSessions === 3, 'flat 后续页仍报告扫描覆盖的会话数')
+  check(
+    flatPages[0]?.scannedSessions === 3 && flatPages[2]?.scannedSessionsTotal === 3,
+    'flat 首页扫描 3 个会话，后续页保留累计扫描数',
+  )
 
   // —— 会话修订变化 → 整份失效重扫 ——
-  state.updatedAt['f-a'] = 400
+  state.updatedAt['f-a'] = 3400
   resetCalls()
   const flatRebuilt = await call('/search-jump/api/search?q=alpha&pageSize=10')
   check(flatRebuilt.json?.scanned === 3, '会话修订变化 → 整份重扫（scanned=3）')
@@ -1068,13 +1074,23 @@ async function runHostChecks () {
     '未变更会话仍走单会话 LRU（不重查）',
   )
 
-  // —— 触顶：maxSessions / maxHits → truncated ——
+  // —— 扫描预算：maxSessions 只限制单请求延迟，不再是会话数硬上限 ——
   setFlatScenario()
-  const cappedSessions = await call('/search-jump/api/search?q=alpha&pageSize=100&maxSessions=2')
-  check(cappedSessions.json?.truncated === true, 'maxSessions 触顶 → truncated=true')
+  const budgetFirst = await call('/search-jump/api/search?q=alpha&pageSize=100&maxSessions=2')
+  check(budgetFirst.json?.scannedSessions === 2, 'maxSessions=2：单请求只扫描 2 个会话（扫描预算）')
+  check(budgetFirst.json?.truncated === false, '扫描预算耗尽不置 truncated（不影响最终完整性）')
   check(
-    cappedSessions.json?.scannedSessions === 2 && cappedSessions.json?.hits?.length === 20,
-    'maxSessions=2 只扫 2 个会话共 20 条',
+    budgetFirst.json?.hasMore === true && typeof budgetFirst.json?.nextCursor === 'string',
+    '预算耗尽后 hasMore=true 并给出 nextCursor',
+  )
+  check((budgetFirst.json?.hits?.length ?? 0) < 30, '预算不足时单页少于全量命中')
+  const flatBudgetPages = await drain('/search-jump/api/search?q=alpha&pageSize=100&maxSessions=2')
+  const budgetIds = flatBudgetPages.flatMap((page) => (page?.hits ?? []).map((hit) => hit.sessionId + '#' + hit.eventSeq))
+  check(budgetIds.length === 30 && new Set(budgetIds).size === 30, '扫描预算很小时一路翻到底仍不重不漏')
+  check(flatBudgetPages.at(-1)?.hasMore === false && flatBudgetPages.at(-1)?.nextCursor === null, '预算分页最终正常结束')
+  check(
+    flatBudgetPages.every((page) => (page?.scannedSessions ?? 0) <= 2),
+    '每页实际扫描会话数不超过预算',
   )
 
   setFlatScenario()
@@ -1185,8 +1201,8 @@ async function runHostChecks () {
   const flatDefaults = await call('/search-jump/api/search?q=alpha')
   check(
     flatDefaults.json?.view === 'flat' && flatDefaults.json?.maxHits === 2000 &&
-      flatDefaults.json?.maxSessions === 60,
-    'flat 默认 maxHits=2000 / maxSessions=60',
+      flatDefaults.json?.maxSessions === 40,
+    'flat 默认 maxHits=2000 / maxSessions=40（单请求扫描预算）',
   )
   const flatClamp = await call('/search-jump/api/search?q=alpha&maxHits=999999&maxSessions=999999')
   check(flatClamp.json?.maxHits === 20000 && flatClamp.json?.maxSessions === 3000, 'maxHits/maxSessions 上限夹取')
@@ -1195,11 +1211,265 @@ async function runHostChecks () {
   const badView = await call('/search-jump/api/search?q=alpha&view=bogus&pageSize=5')
   check(badView.json?.view === 'flat', '非法 view 回退 flat')
 
+  // ================================================================ flat 懒扫描
+  section('Host · view=flat 懒扫描（0.7.0 安全水位）')
+
+  /**
+   * 构造时间序一致的宽松场景：updatedAt 严格倒序且都 >= 会话内最晚命中时间。
+   * 前 hitCount 个会话各有 perSession 条命中，其余会话无命中。
+   */
+  function setLazyFlatScenario (total, hitCount, perSession) {
+    const hitsPerSession = perSession ?? 4
+    const expected = []
+    state.records = []
+    state.updatedAt = {}
+    state.events = {}
+    state.starts = {}
+    state.titles = {}
+    state.candidates = []
+    state.liveSessions.clear()
+    state.failSearchSessions = false
+    state.failEventSessions.clear()
+    state.ignoreEventLimit = false
+    state.maxEventLimit = 100
+    for (let index = 0; index < total; index += 1) {
+      const id = 'l' + String(index).padStart(3, '0')
+      const updatedAt = (total - index) * 100000
+      state.records.push(makeRecord(id, 'C:/' + id, updatedAt - 50000))
+      state.updatedAt[id] = updatedAt
+      state.starts[id] = [0]
+      state.titles[id] = { title: 'Lazy ' + index, eventSeq: 1, updatedAt }
+      if (index < hitCount) {
+        state.events[id] = Array.from({ length: hitsPerSession }, (_, at) => makeEvent(
+          at + 1,
+          at % 2 === 0 ? 'user/message' : 'assistant/message',
+          'lazy alpha ' + index + ' ' + (at + 1),
+          updatedAt - (at + 1) * 10,
+        ))
+        for (let at = 0; at < hitsPerSession; at += 1) expected.push(id + '#' + (at + 1))
+      } else {
+        state.events[id] = []
+      }
+    }
+    resetCalls()
+    host.__test.clearCaches()
+    return { expected }
+  }
+
+  /** 从给定第一页开始按 nextCursor 续拉（用于“中途改数据”的场景）。 */
+  async function drainCursor (baseUrl, firstPage, guardLimit) {
+    const pages = [firstPage]
+    let cursor = firstPage?.nextCursor ?? null
+    for (let guard = 0; cursor !== null && guard < (guardLimit ?? 80); guard += 1) {
+      const body = await call(baseUrl + '&cursor=' + encodeURIComponent(cursor))
+      pages.push(body.json)
+      if (body.json?.hasMore !== true) return pages
+      cursor = body.json.nextCursor
+    }
+    return pages
+  }
+
+  // —— 1/2/3：200 个会话、120 个有命中，翻到底不漏、不重、严格倒序、首页懒扫描 ——
+  const lazy = setLazyFlatScenario(200, 120, 4)
+  const lazyPages = await drain(
+    '/search-jump/api/search?q=alpha&pageSize=25&maxHits=2000&maxSessions=40',
+    60,
+  )
+  const lazyHits = lazyPages.flatMap((page) => page?.hits ?? [])
+  const lazyKeys = lazyHits.map((hit) => hit.sessionId + '#' + hit.eventSeq)
+  check(lazyPages.length > 1, '200 个会话按页懒扫描，不是一次性扫完')
+  check(lazyKeys.length === lazy.expected.length, `翻到底共 ${lazy.expected.length} 条命中（120 个会话 × 4）`)
+  check(new Set(lazyKeys).size === lazyKeys.length, '跨页命中无重复')
+  check(
+    lazy.expected.every((key) => new Set(lazyKeys).has(key)),
+    '命中并集等于全集：超过旧 maxSessions 上限的会话也会出现',
+  )
+  check(
+    lazyHits.every((hit, index) => index === 0 ||
+      hit.time < lazyHits[index - 1].time ||
+      (hit.time === lazyHits[index - 1].time && hit.eventSeq <= lazyHits[index - 1].eventSeq)),
+    '跨页拼接后 time 单调不增（同 time 按 seq 倒序）',
+  )
+  check(
+    lazyPages.at(-1)?.hasMore === false && lazyPages.at(-1)?.nextCursor === null,
+    '全部会话扫完且 buffer 清空后 hasMore=false / nextCursor=null',
+  )
+  check(
+    lazyPages.at(-1)?.truncated === false && lazyPages.at(-1)?.totalHits === lazy.expected.length,
+    `完整扫完时 truncated=false 且 totalHits=${lazy.expected.length}`,
+  )
+  check(
+    lazyPages[0]?.scannedSessions <= 40 && lazyPages[0]?.scannedSessions < 20,
+    `首页只扫描少量会话（实际 ${lazyPages[0]?.scannedSessions} / ${lazyPages[0]?.totalSessions}，预算 40）`,
+  )
+  check(
+    lazyPages[0]?.scannedSessionsTotal === lazyPages[0]?.scannedSessions,
+    '首页累计扫描数 = 本次扫描数',
+  )
+  check(
+    lazyPages[1]?.scannedSessionsTotal ===
+      lazyPages[0].scannedSessionsTotal + lazyPages[1].scannedSessions,
+    `连续翻页不重复扫描（首页 ${lazyPages[0].scannedSessions}、次页 ${lazyPages[1]?.scannedSessions}、累计 ${lazyPages[1]?.scannedSessionsTotal}）`,
+  )
+
+  // —— 4：安全水位——第一个会话命中很旧、第二个会话命中较新 ——
+  state.records = [
+    makeRecord('w-old', 'C:/old', 1),
+    makeRecord('w-new', 'C:/new', 2),
+  ]
+  state.updatedAt = { 'w-old': 100000, 'w-new': 90000 }
+  state.events = {
+    'w-old': [makeEvent(1, 'user/message', 'alpha old', 100)],
+    'w-new': [makeEvent(2, 'assistant/message', 'alpha new', 80000)],
+  }
+  state.starts = { 'w-old': [0], 'w-new': [0] }
+  state.titles = {}
+  state.candidates = []
+  state.liveSessions.clear()
+  resetCalls()
+  host.__test.clearCaches()
+  const waterFirst = await call('/search-jump/api/search?q=alpha&pageSize=25&maxSessions=1')
+  check(
+    waterFirst.json?.hits?.length === 0 && waterFirst.json?.hasMore === true,
+    '安全水位：未确认更旧的会话之前，先不发出旧命中',
+  )
+  const waterSecond = await call(
+    '/search-jump/api/search?q=alpha&pageSize=25&maxSessions=1&cursor=' +
+      encodeURIComponent(waterFirst.json.nextCursor),
+  )
+  check(
+    waterSecond.json?.hits?.map((hit) => hit.sessionId).join(',') === 'w-new,w-old',
+    '安全水位下降后按全局时间倒序补齐',
+  )
+  check(
+    waterSecond.json?.hits?.every((hit, index) => index === 0 ||
+      hit.time <= waterSecond.json.hits[index - 1].time),
+    '安全水位场景跨页仍严格倒序',
+  )
+
+  // —— 4b：同 time 跨会话必须等水位降下去，并按 seq 倒序 ——
+  state.records = [
+    makeRecord('tie-x', 'C:/x', 1),
+    makeRecord('tie-y', 'C:/y', 2),
+  ]
+  state.updatedAt = { 'tie-x': 1000, 'tie-y': 950 }
+  state.events = {
+    'tie-x': [makeEvent(1, 'user/message', 'alpha tie x', 950)],
+    'tie-y': [makeEvent(10, 'assistant/message', 'alpha tie y', 950)],
+  }
+  state.starts = { 'tie-x': [0], 'tie-y': [0] }
+  state.titles = {}
+  resetCalls()
+  host.__test.clearCaches()
+  const tieFirst = await call('/search-jump/api/search?q=alpha&pageSize=25&maxSessions=1')
+  check(tieFirst.json?.hits?.length === 0, '同 time 命中在越过水位前不发出')
+  const tieSecond = await call(
+    '/search-jump/api/search?q=alpha&pageSize=25&maxSessions=1&cursor=' +
+      encodeURIComponent(tieFirst.json.nextCursor),
+  )
+  check(
+    tieSecond.json?.hits?.map((hit) => hit.eventSeq).join(',') === '10,1',
+    '同 time 跨会话按 seq 倒序（不会先发出 seq 较小的旧页）',
+  )
+
+  // —— 状态复用：换 pageSize / 扫描预算仍按 offset 续页，不重置 ——
+  setLazyFlatScenario(40, 24, 4)
+  const resizeFirst = await call('/search-jump/api/search?q=alpha&pageSize=10&maxSessions=2')
+  const resizeSecond = await call(
+    '/search-jump/api/search?q=alpha&pageSize=15&maxSessions=8&cursor=' +
+      encodeURIComponent(resizeFirst.json.nextCursor),
+  )
+  check(
+    resizeFirst.json?.hits?.length === 8 && resizeFirst.json?.hasMore === true,
+    '换页大小前：首页 8 条、hasMore=true',
+  )
+  check(
+    resizeSecond.json?.cursorReset === false && resizeSecond.json?.hits?.length === 15,
+    '换 pageSize / maxSessions 不重置 cursor，按 offset 继续切 15 条',
+  )
+
+  // —— 缓存清空后 seek，再遇修订重建：已发出的命中仍不会重复 ——
+  const seekRevised = setLazyFlatScenario(40, 24, 4)
+  const seekFirst = await call('/search-jump/api/search?q=alpha&pageSize=10')
+  host.__test.clearCaches()
+  const seekSecond = await call(
+    '/search-jump/api/search?q=alpha&pageSize=10&cursor=' + encodeURIComponent(seekFirst.json.nextCursor),
+  )
+  // 第二次请求处于 seek 模式：先消费前 10 条再出 10 条。此时再让会话修订变化。
+  state.updatedAt['l000'] += 5000
+  const seekPages = await drainCursor('/search-jump/api/search?q=alpha&pageSize=10', seekSecond.json, 40)
+  const seekKeys = [seekFirst.json, ...seekPages].flatMap((page) => (page?.hits ?? []).map(
+    (hit) => hit.sessionId + '#' + hit.eventSeq,
+  ))
+  check(
+    seekKeys.length === seekRevised.expected.length &&
+      new Set(seekKeys).size === seekKeys.length &&
+      seekRevised.expected.every((key) => new Set(seekKeys).has(key)),
+    '缓存清空 seek + 修订重建后跨页仍不重不漏',
+  )
+
+  // —— 空会话列表：安全返回空结果 ——
+  state.records = []
+  state.events = {}
+  state.updatedAt = {}
+  state.candidates = []
+  resetCalls()
+  host.__test.clearCaches()
+  const emptyFlat = await call('/search-jump/api/search?q=alpha&pageSize=25')
+  check(
+    emptyFlat.json?.hits?.length === 0 && emptyFlat.json?.hasMore === false &&
+      emptyFlat.json?.nextCursor === null && emptyFlat.json?.scannedSessions === 0,
+    '没有会话时 flat 返回空结果且正常结束',
+  )
+
+  // —— 5：maxSessions 很小时单页不足 pageSize，但 hasMore=true 且后续页补齐 ——
+  const budgetLazy = setLazyFlatScenario(40, 24, 4)
+  const budgetLazyPages = await drain('/search-jump/api/search?q=alpha&pageSize=25&maxSessions=2', 60)
+  const budgetLazyHits = budgetLazyPages.flatMap((page) => page?.hits ?? [])
+  const budgetLazyKeys = budgetLazyHits.map((hit) => hit.sessionId + '#' + hit.eventSeq)
+  check(
+    budgetLazyPages[0]?.scannedSessions === 2 && budgetLazyPages[0]?.hits?.length === 8,
+    `小预算首页只扫 2 个会话、返回 ${budgetLazyPages[0]?.hits?.length} 条（< pageSize 25）`,
+  )
+  check(budgetLazyPages[0]?.hasMore === true, '小预算首页 hasMore=true，允许继续无限滚动')
+  check(budgetLazyPages.length > 1, '小预算需要后续页补齐')
+  check(
+    budgetLazyKeys.length === budgetLazy.expected.length &&
+      new Set(budgetLazyKeys).size === budgetLazyKeys.length &&
+      budgetLazy.expected.every((key) => new Set(budgetLazyKeys).has(key)),
+    '小预算翻到底后并集完整且无重复',
+  )
+
+  // —— 6：扫描中途某会话 updatedAt 变化 → 重建后仍完整、无重复 ——
+  const revised = setLazyFlatScenario(200, 120, 4)
+  const revisedFirst = await call('/search-jump/api/search?q=alpha&pageSize=25&maxSessions=40')
+  check(revisedFirst.json?.scannedSessionsTotal > 0, '修订场景首页已扫描若干会话')
+  // 已扫描会话的修订变化：重建时必须跳过已发出的命中。
+  state.updatedAt['l000'] += 5000
+  const revisedPages = await drainCursor(
+    '/search-jump/api/search?q=alpha&pageSize=25&maxSessions=40',
+    revisedFirst.json,
+    80,
+  )
+  const revisedKeys = revisedPages.flatMap((page) => (page?.hits ?? []).map(
+    (hit) => hit.sessionId + '#' + hit.eventSeq,
+  ))
+  check(revisedPages[1]?.cursorReset !== true, '修订失效重建后仍按 cursor 续页，不重置客户端列表')
+  check(
+    revisedKeys.length === revised.expected.length &&
+      new Set(revisedKeys).size === revisedKeys.length,
+    '修订失效重建后跨页仍不重不漏',
+  )
+  check(
+    revised.expected.every((key) => new Set(revisedKeys).has(key)),
+    '修订失效重建后命中并集等于全集',
+  )
+
   // ================================================================ health / 防护
   section('Host · health / 跨站防护')
   const health = await call('/search-jump/api/health')
   check(health.json?.ok === true && health.json?.service === 'dsh-search-jump', 'health 可用')
-  check(health.json?.version === '0.6.1', 'health 版本 = 0.6.0')
+  check(health.json?.version === '0.7.0', 'health 版本 = 0.7.0')
   check(health.json?.defaultSort === 'time', 'health defaultSort=time')
   check(
     health.json?.defaultPageSize === 25 && health.json?.defaultPerSession === 20,
@@ -1214,8 +1484,8 @@ async function runHostChecks () {
   )
   check(
     health.json?.defaultMaxHits === 2000 && health.json?.maxMaxHits === 20000 &&
-      health.json?.defaultMaxSessions === 60 && health.json?.maxMaxSessions === 3000,
-    'health 暴露 flat 上限（maxHits 2000/20000、maxSessions 60/3000）',
+      health.json?.defaultMaxSessions === 40 && health.json?.maxMaxSessions === 3000,
+    'health 暴露 flat 上限（maxHits 2000/20000、maxSessions 40/3000）',
   )
   check(
     health.json?.flatCache?.capacity === 10 && health.json?.flatCache?.ttlMs === 300000,
@@ -1480,6 +1750,19 @@ async function runClientChecks () {
       }
       const flatTree = test.SearchPage({})
       check(JSON.stringify(flatTree).includes('已加载 3 条命中 / 2 个会话'), '时间线计数使用实际命中，并按会话去重')
+
+      let truncIndex = 0
+      fakeReact.useState = initial => {
+        const index = truncIndex++
+        return defaultUseState(index === 4 ? flatRows : index === 5 ? true : index === 8 ? 'done' : initial)
+      }
+      const truncTree = test.SearchPage({})
+      const truncText = JSON.stringify(truncTree)
+      check(findElements(truncTree, 'dsj-truncated').length === 1, 'truncated=true 时渲染顶部提示')
+      check(
+        truncText.includes('结果可能不完整') && !truncText.includes('会话数上限'),
+        '截断提示只说“结果可能不完整”，不再提会话数上限',
+      )
     } finally {
       fakeReact.useState = defaultUseState
     }
@@ -1962,7 +2245,7 @@ async function main () {
   section('Package')
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
   check(pkg.name === 'dsh-search-jump', 'package name = dsh-search-jump')
-  check(pkg.version === '0.6.1', 'package version = 0.6.0')
+  check(pkg.version === '0.7.0', 'package version = 0.7.0')
   check(pkg.type === 'module', 'package type = module')
   check(pkg.license === 'MIT', 'package license = MIT')
   check(pkg.main === './lib/index.js', 'package main 指向 lib/index.js')

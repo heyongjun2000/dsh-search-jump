@@ -903,6 +903,12 @@ window.__ModuleLoader__.load({
             className: 'dsj-status' + (status === 'error' ? ' dsj-status-error' : ''),
             role: status === 'error' ? 'alert' : 'status',
           }, statusText),
+          truncated === true
+            ? React.createElement('div', {
+              className: 'dsj-truncated',
+              role: 'status',
+            }, '结果可能不完整：已达到命中条数上限，可缩小范围或换一个关键词。')
+            : null,
           jumpState.status === 'failed'
             ? React.createElement('div', { className: 'dsj-retry-banner', role: 'alert' },
               React.createElement('span', { className: 'dsj-retry-text' },
