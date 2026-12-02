@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 扫描并行度：`FLAT_SCAN_BATCH` 8 → 16，`ENRICH_CONCURRENCY` 4 → 8，`SESSION_SEARCH_BATCH` 4 → 8。只是把 I/O 并行化，**不改变扫描范围与结果集**，完整性不受影响。
+
+### Added
+
+- `scripts/bench.ps1`：本机实测搜索耗时（冷/暖各一次）。
+- `docs/GITHUB-SETUP.md`：仓库描述、Topics、Release、npm 发布的人工步骤。
+- `.github/ISSUE_TEMPLATE/`：问题反馈与功能建议模板。
+
 ## [0.7.4] - 2026-12-02
 
 ### Removed

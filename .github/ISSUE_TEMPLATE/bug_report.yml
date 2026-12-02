@@ -1,0 +1,72 @@
+name: 问题反馈
+description: 搜索、跳转、面板显示等行为不对
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。请尽量填全，尤其是**版本**和**宿主版本** —— 没有这两项通常无法定位。
+  - type: input
+    id: plugin-version
+    attributes:
+      label: 插件版本
+      description: 面板标题下方或 `package.json` 里的 version
+      placeholder: 0.7.4
+    validations:
+      required: true
+  - type: input
+    id: dsh-version
+    attributes:
+      label: DeepSeek Harness 版本
+      placeholder: 0.2.2-rc.5
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: 操作系统
+      placeholder: Windows 11 23H2
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 出问题的环节
+      options:
+        - 搜索结果不对（漏了 / 多了 / 顺序乱）
+        - 点结果没能跳到对应轮次
+        - 面板显示或交互
+        - 性能太慢
+        - 安装 / 启用失败
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 搜索「xxx」
+        2. 点第一条结果
+        3. 期望跳到第 69 轮，实际停在会话顶部
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为与实际行为
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 控制台输出（可选但很有帮助）
+      description: 打开开发者工具，控制台里 `[dsh-search-jump]` 开头的行
+      render: text
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: 确认
+      options:
+        - label: 已搜索过 issue 列表，没有重复反馈
+          required: true

@@ -1,0 +1,30 @@
+name: 功能建议
+description: 想要新的搜索方式、筛选或交互
+labels: [enhancement]
+body:
+  - type: input
+    id: plugin-version
+    attributes:
+      label: 插件版本
+      placeholder: 0.7.4
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你想解决什么场景
+      description: 先说场景，再说方案 —— 场景比方案更重要
+      placeholder: 我想找「三个月前那次调接口失败」的记录，但记不住关键词
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: 你设想的做法（可选）
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: 确认
+      options:
+        - label: 已搜索过 issue 列表，没有重复建议
+          required: true
