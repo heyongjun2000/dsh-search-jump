@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="440" viewBox="0 0 1200 440" role="img" aria-label="搜索跳转示意图：输入关键词，跨会话命中列表，点击后自动滚到该轮并高亮">
+  <title>搜索跳转：输入 → 命中列表 → 自动定位并高亮</title>
+
+  <style>
+    .card { fill: #ffffff; stroke: #d0d7de; stroke-width: 1.5; }
+    .h { font: 600 17px "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; fill: #1f2328; }
+    .t { font: 400 14px "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; fill: #1f2328; }
+    .m { font: 400 12.5px "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; fill: #59636e; }
+    .badge { fill: #eef1f6; }
+    .badgeText { font: 500 11.5px "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; fill: #4a5562; }
+    .row { fill: #f6f8fa; }
+    .hit { fill: #fff8e1; stroke: #f0c36d; stroke-width: 1.5; }
+    .arrow { stroke: #b8c0c9; stroke-width: 2; fill: none; }
+    .step { font: 600 12px "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; fill: #6e7781; letter-spacing: .06em; }
+  </style>
+
+  <!-- 步骤标签 -->
+  <text class="step" x="40" y="34">① 搜索</text>
+  <text class="step" x="440" y="34">② 跨会话命中</text>
+  <text class="step" x="840" y="34">③ 自动定位并高亮</text>
+
+  <!-- 卡片 1 -->
+  <rect class="card" x="40" y="48" width="320" height="348" rx="14"/>
+  <text class="h" x="64" y="84">搜索跳转</text>
+  <text class="m" x="64" y="106">跨会话全文搜索</text>
+
+  <rect class="row" x="64" y="124" width="272" height="40" rx="9" stroke="#d0d7de"/>
+  <text class="t" x="80" y="149">矩阵</text>
+  <text class="m" x="300" y="149" text-anchor="end">⏎</text>
+
+  <rect class="badge" x="64" y="180" width="58" height="26" rx="13"/>
+  <text class="badgeText" x="93" y="197" text-anchor="middle">对话</text>
+  <rect class="badge" x="130" y="180" width="58" height="26" rx="13"/>
+  <text class="badgeText" x="159" y="197" text-anchor="middle">标题</text>
+  <rect class="badge" x="196" y="180" width="86" height="26" rx="13"/>
+  <text class="badgeText" x="239" y="197" text-anchor="middle">全部 + 工具</text>
+
+  <rect x="64" y="220" width="14" height="14" rx="3" fill="#ffffff" stroke="#8c959f"/>
+  <text class="m" x="86" y="232">包含已归档会话</text>
+
+  <text class="m" x="64" y="268">已加载 18 条命中 / 6 个会话</text>
+
+  <line x1="64" y1="288" x2="336" y2="288" stroke="#e4e8ed"/>
+  <text class="m" x="64" y="312">首次搜索约 7 秒</text>
+  <text class="m" x="64" y="334">同词再搜约 21 毫秒</text>
+  <text class="m" x="64" y="364">零依赖 · 索引全在本机</text>
+
+  <!-- 箭头 1 -->
+  <path class="arrow" d="M372 222 L410 222" marker-end="url(#a)"/>
+
+  <!-- 卡片 2 -->
+  <rect class="card" x="440" y="48" width="320" height="348" rx="14"/>
+  <text class="h" x="464" y="84">配置</text>
+  <text class="m" x="464" y="106">2026-12-01 · 按命中时间倒序</text>
+
+  <rect class="row" x="464" y="124" width="272" height="66" rx="10"/>
+  <text class="t" x="480" y="150">发布准备 … GitHub Actions</text>
+  <text class="t" x="480" y="172">矩阵，跑语法 + 自检</text>
+  <rect class="badge" x="646" y="132" width="74" height="22" rx="11"/>
+  <text class="badgeText" x="683" y="147" text-anchor="middle">第 69 轮</text>
+
+  <rect class="row" x="464" y="200" width="272" height="66" rx="10"/>
+  <text class="t" x="480" y="226">矩阵运算的缓存策略</text>
+  <text class="t" x="480" y="248">按会话分片，命中即切</text>
+  <rect class="badge" x="646" y="208" width="74" height="22" rx="11"/>
+  <text class="badgeText" x="683" y="223" text-anchor="middle">第 41 轮</text>
+
+  <rect class="row" x="464" y="276" width="272" height="66" rx="10"/>
+  <text class="t" x="480" y="302">另一处讨论矩阵的内容</text>
+  <text class="t" x="480" y="324">来自已归档会话</text>
+  <rect class="badge" x="646" y="284" width="74" height="22" rx="11"/>
+  <text class="badgeText" x="683" y="299" text-anchor="middle">第 12 轮</text>
+
+  <text class="m" x="464" y="374">点任意一条 →</text>
+
+  <!-- 箭头 2 -->
+  <path class="arrow" d="M772 222 L810 222" marker-end="url(#a)"/>
+
+  <!-- 卡片 3 -->
+  <rect class="card" x="840" y="48" width="320" height="348" rx="14"/>
+  <text class="h" x="864" y="84">已打开会话</text>
+  <text class="m" x="864" y="106">自动滚到第 69 轮</text>
+
+  <rect class="row" x="864" y="124" width="272" height="44" rx="9"/>
+  <text class="m" x="880" y="151">第 68 轮 · 上一轮内容</text>
+
+  <rect class="hit" x="864" y="180" width="272" height="84" rx="9"/>
+  <text class="badgeText" x="880" y="203">第 69 轮</text>
+  <text class="t" x="880" y="227">发布准备 … GitHub Actions：</text>
+  <text class="t" x="880" y="249">矩阵，跑语法 + 自检</text>
+
+  <rect class="row" x="864" y="276" width="272" height="44" rx="9"/>
+  <text class="m" x="880" y="303">第 70 轮 · 下一轮内容</text>
+
+  <text class="m" x="864" y="352">命中那段被高亮 2 秒</text>
+  <text class="m" x="864" y="374">不用自己翻历史</text>
+
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#b8c0c9"/>
+    </marker>
+  </defs>
+</svg>
