@@ -452,6 +452,7 @@ window.__ModuleLoader__.load({
       params.set('scope', options.scope)
       params.set('sort', SORT_MODE)
       params.set('view', options.view ?? DEFAULT_VIEW)
+      params.set('archived', options.archived === true ? 'include' : 'exclude')
       params.set('perSession', String(PER_SESSION))
       params.set('pageSize', String(PAGE_SIZE))
       params.set('limit', String(SEARCH_LIMIT))
@@ -483,6 +484,7 @@ window.__ModuleLoader__.load({
       const [query, setQuery] = React.useState('')
       const [scope, setScope] = React.useState('dialog')
       const [view, setView] = React.useState(DEFAULT_VIEW)
+      const [withArchived, setWithArchived] = React.useState(false)
       const [groups, setGroups] = React.useState([])
       const [flatHits, setFlatHits] = React.useState([])
       const [truncated, setTruncated] = React.useState(false)
@@ -506,6 +508,7 @@ window.__ModuleLoader__.load({
       const queryRef = React.useRef('')
       const scopeRef = React.useRef('dialog')
       const viewRef = React.useRef(DEFAULT_VIEW)
+      const archivedRef = React.useRef(false)
       const cursorRef = React.useRef(null)
       const hasMoreRef = React.useRef(false)
       const loadingRef = React.useRef(false)
@@ -582,6 +585,7 @@ window.__ModuleLoader__.load({
                 text: queryRef.current,
                 scope: scopeRef.current,
                 view: viewRef.current,
+                archived: archivedRef.current,
                 cursor,
                 signal: controller === null ? undefined : controller.signal,
               })
@@ -640,6 +644,7 @@ window.__ModuleLoader__.load({
         queryRef.current = text
         scopeRef.current = activeScope
         viewRef.current = activeView
+        archivedRef.current = withArchived
         cursorRef.current = null
         hasMoreRef.current = false
         loadingRef.current = false
@@ -667,6 +672,7 @@ window.__ModuleLoader__.load({
             text,
             scope: activeScope,
             view: activeView,
+            archived: withArchived,
             cursor: null,
             signal: controller === null ? undefined : controller.signal,
           })
@@ -698,6 +704,7 @@ window.__ModuleLoader__.load({
         queryRef.current = query.trim()
         scopeRef.current = scope
         viewRef.current = view
+        archivedRef.current = withArchived
         cursorRef.current = null
         hasMoreRef.current = false
         loadingRef.current = false
@@ -730,7 +737,7 @@ window.__ModuleLoader__.load({
             timerRef.current = null
           }
         }
-      }, [query, scope, view, loadFirstPage])
+      }, [query, scope, view, withArchived, loadFirstPage])
 
       // 结果底部 sentinel：进入视野就加载下一页。
       React.useEffect(function () {
@@ -898,7 +905,13 @@ window.__ModuleLoader__.load({
               'aria-pressed': active,
               onClick: function () { setScope(option.value) },
             }, option.label)
-          })),
+          }), React.createElement('button', {
+            type: 'button',
+            className: 'dsj-scope' + (withArchived ? ' dsj-scope-active' : ''),
+            'aria-pressed': withArchived,
+            title: '默认不搜索归档会话；开启后连归档内容一起搜',
+            onClick: function () { setWithArchived(!withArchived) },
+          }, withArchived ? '含归档' : '不含归档')),
           React.createElement('p', {
             className: 'dsj-status' + (status === 'error' ? ' dsj-status-error' : ''),
             role: status === 'error' ? 'alert' : 'status',

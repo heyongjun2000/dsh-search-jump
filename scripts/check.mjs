@@ -115,6 +115,7 @@ async function runHostChecks () {
     titles: {},
     updatedAt: {},
     liveSessions: new Set(),
+    archived: new Set(),
     calls: { sessions: [], events: [], titles: [], lists: 0, reads: 0 },
     failSearchSessions: false,
     failEventSessions: new Set(),
@@ -139,6 +140,9 @@ async function runHostChecks () {
       },
     },
     get (name) {
+      if (name === 'workspaceRegistry') {
+        return { archivedSessionIds: [...state.archived] }
+      }
       if (name === 'sessions') {
         return {
           get (id) {
@@ -1034,6 +1038,26 @@ async function runHostChecks () {
   )
   setFlatScenario()
 
+  // 归档过滤：默认排除归档会话，archived=include 才包含。
+  setFlatScenario(2)
+  state.archived = new Set(['f-b'])
+  const noArchived = await call('/search-jump/api/search?q=alpha&pageSize=100')
+  check(
+    (noArchived.json?.hits ?? []).every((hit) => hit.sessionId !== 'f-b'),
+    '默认不搜索归档会话',
+  )
+  check(noArchived.json?.archived === 'exclude', '响应回显 archived=exclude')
+  const withArchived = await call('/search-jump/api/search?q=alpha&pageSize=100&archived=include')
+  check(
+    (withArchived.json?.hits ?? []).some((hit) => hit.sessionId === 'f-b'),
+    'archived=include 时才包含归档会话',
+  )
+  check((withArchived.json?.total ?? 0) > (noArchived.json?.total ?? 0), '包含归档后命中更多')
+  const titleArchived = await call('/search-jump/api/search?q=Flat&scope=title&archived=include')
+  check((titleArchived.json?.hits ?? []).some((hit) => hit.sessionId === 'f-b'), '标题搜索同样尊重 archived 参数')
+  state.archived = new Set()
+  setFlatScenario()
+
   // —— 分页切片：30 条分 3 页，不重不漏 ——
   setFlatScenario()
   const flatPages = await drain('/search-jump/api/search?q=alpha&pageSize=10&maxHits=2000&maxSessions=60')
@@ -1469,7 +1493,7 @@ async function runHostChecks () {
   section('Host · health / 跨站防护')
   const health = await call('/search-jump/api/health')
   check(health.json?.ok === true && health.json?.service === 'dsh-search-jump', 'health 可用')
-  check(health.json?.version === '0.7.0', 'health 版本 = 0.7.0')
+  check(health.json?.version === '0.7.1', 'health 版本 = 0.7.0')
   check(health.json?.defaultSort === 'time', 'health defaultSort=time')
   check(
     health.json?.defaultPageSize === 25 && health.json?.defaultPerSession === 20,
@@ -1734,7 +1758,7 @@ async function runClientChecks () {
   if (typeof test.SearchPage === 'function') {
     const idleTree = test.SearchPage({ onClose: () => {}, onOpenHit: () => {}, onRetryJump: () => {} })
     check(idleTree?.args?.[0] === 'section', 'SearchPage 能构造页面根节点')
-    check(findElements(idleTree, 'dsj-scope').length === 3, 'SearchPage 渲染 3 个 scope 按钮')
+    check(findElements(idleTree, 'dsj-scope').length === 4, 'SearchPage 渲染 3 个 scope 按钮 + 归档开关')
     check(findElements(idleTree, 'dsj-sentinel').length === 1, 'SearchPage 渲染底部 sentinel')
     const defaultUseState = fakeReact.useState
     let stateIndex = 0
@@ -1746,7 +1770,7 @@ async function runClientChecks () {
     try {
       fakeReact.useState = initial => {
         const index = stateIndex++
-        return defaultUseState(index === 4 ? flatRows : index === 8 ? 'done' : initial)
+        return defaultUseState(index === 5 ? flatRows : index === 9 ? 'done' : initial)
       }
       const flatTree = test.SearchPage({})
       check(JSON.stringify(flatTree).includes('已加载 3 条命中 / 2 个会话'), '时间线计数使用实际命中，并按会话去重')
@@ -1754,7 +1778,7 @@ async function runClientChecks () {
       let truncIndex = 0
       fakeReact.useState = initial => {
         const index = truncIndex++
-        return defaultUseState(index === 4 ? flatRows : index === 5 ? true : index === 8 ? 'done' : initial)
+        return defaultUseState(index === 5 ? flatRows : index === 6 ? true : index === 9 ? 'done' : initial)
       }
       const truncTree = test.SearchPage({})
       const truncText = JSON.stringify(truncTree)
@@ -2245,7 +2269,7 @@ async function main () {
   section('Package')
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
   check(pkg.name === 'dsh-search-jump', 'package name = dsh-search-jump')
-  check(pkg.version === '0.7.0', 'package version = 0.7.0')
+  check(pkg.version === '0.7.1', 'package version = 0.7.0')
   check(pkg.type === 'module', 'package type = module')
   check(pkg.license === 'MIT', 'package license = MIT')
   check(pkg.main === './lib/index.js', 'package main 指向 lib/index.js')

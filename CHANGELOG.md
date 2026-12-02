@@ -2,6 +2,14 @@
 
 本文件记录 dsh-search-jump 的对外变更。写法遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+## [0.7.1] - 2026-12-02
+
+### Added
+
+- 归档过滤：查询参数 `archived=exclude|include`（默认 `exclude`），面板新增「含归档 / 不含归档」开关。归档只是从侧栏隐藏，日志仍在磁盘上，因此默认显式排除归档会话。
+
 ## [0.7.0] - 2026-12-02
 
 ### Added
