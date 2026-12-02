@@ -1033,7 +1033,7 @@ async function runHostChecks () {
 
   // —— 分页切片：30 条分 3 页，不重不漏 ——
   setFlatScenario()
-  const flatPages = await drain('/search-jump/api/search?q=alpha&pageSize=10&maxHits=2000&maxSessions=300')
+  const flatPages = await drain('/search-jump/api/search?q=alpha&pageSize=10&maxHits=2000&maxSessions=60')
   const flatIds = flatPages.flatMap((page) => (page?.hits ?? []).map((hit) => hit.sessionId + '#' + hit.eventSeq))
   check(flatPages.length === 3, 'flat 30 条命中分 3 页')
   check(flatIds.length === 30 && new Set(flatIds).size === 30, 'flat 分页切片不重不漏')
@@ -1185,8 +1185,8 @@ async function runHostChecks () {
   const flatDefaults = await call('/search-jump/api/search?q=alpha')
   check(
     flatDefaults.json?.view === 'flat' && flatDefaults.json?.maxHits === 2000 &&
-      flatDefaults.json?.maxSessions === 300,
-    'flat 默认 maxHits=2000 / maxSessions=300',
+      flatDefaults.json?.maxSessions === 60,
+    'flat 默认 maxHits=2000 / maxSessions=60',
   )
   const flatClamp = await call('/search-jump/api/search?q=alpha&maxHits=999999&maxSessions=999999')
   check(flatClamp.json?.maxHits === 20000 && flatClamp.json?.maxSessions === 3000, 'maxHits/maxSessions 上限夹取')
@@ -1214,8 +1214,8 @@ async function runHostChecks () {
   )
   check(
     health.json?.defaultMaxHits === 2000 && health.json?.maxMaxHits === 20000 &&
-      health.json?.defaultMaxSessions === 300 && health.json?.maxMaxSessions === 3000,
-    'health 暴露 flat 上限（maxHits 2000/20000、maxSessions 300/3000）',
+      health.json?.defaultMaxSessions === 60 && health.json?.maxMaxSessions === 3000,
+    'health 暴露 flat 上限（maxHits 2000/20000、maxSessions 60/3000）',
   )
   check(
     health.json?.flatCache?.capacity === 10 && health.json?.flatCache?.ttlMs === 300000,
