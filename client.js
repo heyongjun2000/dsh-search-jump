@@ -38,9 +38,9 @@ window.__ModuleLoader__.load({
 
     /** 搜索范围。 */
     const SCOPE_OPTIONS = [
-      { value: 'dialog', label: '对话' },
-      { value: 'title', label: '标题' },
-      { value: 'all', label: '全部' },
+      { value: 'dialog', label: '对话', hint: '只搜你和 AI 的正文（不含工具调用参数与思考过程）' },
+      { value: 'title', label: '标题', hint: '只按会话标题匹配，不搜正文' },
+      { value: 'all', label: '全部 + 工具', hint: '正文之外还包括折叠的工具调用、工具输出等记录' },
     ]
 
     /** 结果视图：时间线（不分组，全局时间倒序）/ 分组（按会话）。 */
@@ -905,6 +905,7 @@ window.__ModuleLoader__.load({
               type: 'button',
               className: 'dsj-scope' + (active ? ' dsj-scope-active' : ''),
               'aria-pressed': active,
+              title: option.hint ?? '',
               onClick: function () { setScope(option.value) },
             }, option.label)
           })),
