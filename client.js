@@ -34,7 +34,30 @@ window.__ModuleLoader__.load({
     // 点了刻度后等目标轮出现：100ms 轮询、最多 3s。
     const RAIL_POLL_TIMEOUT_MS = 3000
     const RAIL_POLL_INTERVAL_MS = 100
-    const HIGHLIGHT_MS = 2000
+    // 点了「加载并跳转到第 N 轮」之后，再给这一轮本身一点耐心（长会话加载慢）。
+    const RAIL_LANDED_WAIT_MS = 1200
+    // 打开会话后等它真的切过来（轮数越多首屏越慢，固定 120ms 不够）。
+    const JUMP_SESSION_WAIT_MS = 2500
+    // 落点确认（整段闪烁 + 命中句高亮）的默认持续时间。
+    // 长会话可能几秒才跳到位，2 秒太短、6 秒也还是嫌短：现在 15 秒起，
+    // 跳得慢还会再加（最多 +10s = 25s），期间由 watchdog 防止被重渲染吃掉。
+    const HIGHLIGHT_MS = 15000
+    const HIGHLIGHT_MAX_BONUS_MS = 10000
+    // 跳转超过这个时间还没结束，才在底部显示「正在定位」——避免每次点击都闪一下。
+    const NOTICE_DELAY_MS = 350
+    // 精确落点：命中文本停在视口上方约 38% 处（不在正中，长段落也能看清上下文）。
+    const REVEAL_ANCHOR_RATIO = 0.38
+    // 落点稳定判定：连续两次测量位移不超过 2px 才算稳定。
+    const REVEAL_STABLE_PX = 2
+    // 稳定化预算与轮询间隔：等宿主把懒加载内容长完，最多 900ms。
+    const REVEAL_SETTLE_MS = 900
+    const REVEAL_SETTLE_POLL_MS = 90
+    // 用命中片段（snippet）锁定「那一处」命中时，前后各取多少字做比对。
+    const CONTEXT_CHARS = 60
+    // 上下文吻合到这个程度就算「找到了同一处」，不再怀疑轮次编号。
+    const STRONG_CONTEXT_SCORE = 8
+    // 轮次编号可能因编辑/重写漂移：在目标轮前后各这么多轮里找更吻合的那一处。
+    const NEIGHBOUR_TURNS = 2
 
     /** 搜索范围。 */
     const SCOPE_OPTIONS = [
@@ -112,8 +135,13 @@ window.__ModuleLoader__.load({
       '.dsj-loading{display:inline-flex;align-items:center;gap:8px}',
       '.dsj-spinner{width:12px;height:12px;border-radius:50%;border:2px solid color-mix(in srgb,var(--dsw-alias-label-tertiary,#888) 35%,transparent);border-top-color:var(--dsw-alias-brand-primary,#4d6bfe);animation:dsj-spin .8s linear infinite}',
       '@keyframes dsj-spin{to{transform:rotate(360deg)}}',
-      '.dsj-jump-flash{animation:dsj-jump-flash 2s ease-out;outline:2px solid var(--dsw-alias-brand-primary,#4d6bfe);outline-offset:2px;border-radius:10px}',
+      // 闪动重复 5 次（约 8s），描边一直留到计时器撤掉（15s 起步）；长跳转也能看到。
+      '.dsj-jump-flash{animation:dsj-jump-flash 1.6s ease-out 5;outline:2px solid var(--dsw-alias-brand-primary,#4d6bfe);outline-offset:2px;border-radius:10px}',
       '@keyframes dsj-jump-flash{0%{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 22%,transparent)}60%{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 10%,transparent)}100%{background:transparent}}',
+      '.dsj-toast[data-kind="running"]{border-color:color-mix(in srgb,var(--dsw-alias-label-tertiary,#888) 35%,transparent)}',
+      '.dsj-toast[data-kind="partial"]{border-color:color-mix(in srgb,#d9a441 55%,transparent)}',
+      // 命中那一句的文字高亮走 CSS Custom Highlight API：只给 Range 上色，不动宿主 DOM。
+      '::highlight(dsj-match){background:rgba(242,201,76,.55);color:inherit}',
     ].join('\n')
 
     /** 安全地把样式挂到 document.head；没有 DOM 时退化为 no-op。 */
@@ -338,6 +366,57 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 命中的「可见位置」键：会话 + 轮次 + 角色 + 命中片段。
+     *
+     * 事件日志里同一条可见内容可能对应多个事件（编辑/重写后的新旧投影、重复索引），
+     * 只按 eventSeq 去重会留下看起来一模一样的行 —— 用户看到的「重复」就是这类。
+     */
+    function contentKey (hit) {
+      const snippet = normalizePassageText(hit?.snippet)
+      // 没有片段可比的条目（比如测试替身 / 老响应）不做内容去重，交给事件键。
+      if (snippet === '') return ''
+      const sessionId = String(hit?.sessionId ?? '')
+      // 会话身份缺失时也不做内容去重：去重只在**同一个会话**内成立，
+      // 同一对话的多个版本分支（各有自己的 sessionId）必须各自保留。
+      if (sessionId === '') return ''
+      const turn = Number.isFinite(hit?.turn) ? hit.turn : 0
+      return [
+        sessionId,
+        String(turn),
+        String(hit?.role ?? ''),
+        snippet,
+      ].join('\u0000')
+    }
+
+    /** 按可见位置去重，保留最先到达的一条。 */
+    function dedupeHits (list) {
+      const out = []
+      const seen = new Set()
+      for (const hit of Array.isArray(list) ? list : []) {
+        if (hit === null || typeof hit !== 'object') continue
+        const key = contentKey(hit)
+        if (key !== '') {
+          if (seen.has(key)) continue
+          seen.add(key)
+        }
+        out.push(hit)
+      }
+      return out
+    }
+
+    /** 分组去重：组内按可见位置去重，去空组。 */
+    function dedupeGroups (groups) {
+      const out = []
+      for (const group of Array.isArray(groups) ? groups : []) {
+        if (group === null || typeof group !== 'object') continue
+        const hits = dedupeHits(group.hits)
+        if (hits.length === 0) continue
+        out.push({ ...group, hits })
+      }
+      return out
+    }
+
+    /**
      * flat 视图追加：按 (sessionId, eventSeq, role) 去重，保持到达顺序。
      * Host 的 flat 分片本来就是全局时间倒序，所以只 append 即可。
      */
@@ -346,11 +425,15 @@ window.__ModuleLoader__.load({
       const seen = new Set(out.map(function (hit) {
         return String(hit.sessionId) + ':' + String(hit.eventSeq) + ':' + String(hit.role)
       }))
+      const seenPlace = new Set(out.map(contentKey).filter(function (key) { return key !== '' }))
       for (const hit of Array.isArray(incoming) ? incoming : []) {
         if (hit === null || typeof hit !== 'object') continue
         const key = String(hit.sessionId) + ':' + String(hit.eventSeq) + ':' + String(hit.role)
         if (seen.has(key)) continue
+        const place = contentKey(hit)
+        if (place !== '' && seenPlace.has(place)) continue
         seen.add(key)
+        if (place !== '') seenPlace.add(place)
         out.push(hit)
       }
       return out
@@ -395,10 +478,14 @@ window.__ModuleLoader__.load({
         const seen = new Set(target.hits.map(function (hit) {
           return String(hit.eventSeq) + ':' + String(hit.role)
         }))
+        const seenPlace = new Set(target.hits.map(contentKey).filter(function (key) { return key !== '' }))
         for (const hit of Array.isArray(group.hits) ? group.hits : []) {
           const key = String(hit.eventSeq) + ':' + String(hit.role)
           if (seen.has(key)) continue
+          const place = contentKey(hit)
+          if (place !== '' && seenPlace.has(place)) continue
           seen.add(key)
+          if (place !== '') seenPlace.add(place)
           target.hits.push(hit)
         }
         if (!target.title && group.title) target.title = group.title
@@ -530,7 +617,7 @@ window.__ModuleLoader__.load({
       const applyPage = React.useCallback(function (body, replace) {
         const isFlat = (body?.view ?? viewRef.current) === 'flat'
         if (isFlat) {
-          const incoming = hitsFromResponse(body)
+          const incoming = dedupeHits(hitsFromResponse(body))
           setFlatHits(function (previous) { return replace ? incoming : appendHits(previous, incoming) })
           if (replace) setGroups([])
           if (Number.isFinite(body?.totalHits)) setTotalAvailable(body.totalHits)
@@ -539,7 +626,7 @@ window.__ModuleLoader__.load({
           else if (replace) setTruncated(false)
           return incoming.length
         }
-        const incoming = groupsFromResponse(body)
+        const incoming = dedupeGroups(groupsFromResponse(body))
         setGroups(function (previous) { return replace ? incoming : mergeGroups(previous, incoming) })
         if (replace) {
           setFlatHits([])
@@ -1002,6 +1089,8 @@ window.__ModuleLoader__.load({
     let jumpGeneration = 0
     /** 最近一次跳转失败卡在哪一步；成功时清空，供面板横幅显示。 */
     let lastJumpFailure = ''
+    /** 这次是「到了那一轮但没停到那一句」，还是「根本没到」——提示文案据此区分。 */
+    let lastJumpPartial = false
 
     function sleep (ms) {
       return new Promise(function (resolve) { setTimeout(resolve, ms) })
@@ -1032,7 +1121,91 @@ window.__ModuleLoader__.load({
       return String(text ?? '').normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim()
     }
 
-    /** 在已渲染正文中定位，容忍换行和全半角差异。 */
+    /** 从命中片段里切出「命中前的上下文」和「命中后的上下文」，用于锁定同一处。 */
+    function snippetContext (snippet, needle) {
+      const text = normalizePassageText(snippet)
+      if (needle === '' || text === '') return null
+      const at = text.indexOf(needle)
+      if (at === -1) return null
+      return {
+        // 两侧各自归一化：不然片段里的换行/首尾空格会让公共前后缀对不上。
+        before: normalizePassageText(text.slice(Math.max(0, at - CONTEXT_CHARS), at)),
+        after: normalizePassageText(text.slice(at + needle.length, at + needle.length + CONTEXT_CHARS)),
+      }
+    }
+
+    /** 两段文本末尾的公共长度。 */
+    function commonSuffixLength (left, right) {
+      let size = 0
+      while (size < left.length && size < right.length && left[left.length - 1 - size] === right[right.length - 1 - size]) {
+        size += 1
+      }
+      return size
+    }
+
+    /** 两段文本开头的公共长度。 */
+    function commonPrefixLength (left, right) {
+      let size = 0
+      while (size < left.length && size < right.length && left[size] === right[size]) size += 1
+      return size
+    }
+
+    /** 一处命中的吻合度：前文尾部的公共长度 + 后文头部的公共长度。 */
+    function occurrenceScore (beforeText, afterText, context) {
+      if (context === null || context === undefined) return 0
+      return commonSuffixLength(normalizePassageText(beforeText), context.before) +
+        commonPrefixLength(normalizePassageText(afterText), context.after)
+    }
+
+    /**
+     * 在元素里找**与片段上下文最吻合**的那一处命中（而不是第一处）。
+     *
+     * 同一个关键词在一个段落里可能出现多次、在同一轮里可能出现在多个段落：
+     * 只挑第一处就会「跳到同一会话里另一个含相同关键字的地方」。
+     * @returns {{range: Range, score: number}|null}
+     */
+    function bestMatchIn (element, needle, context) {
+      if (element === null || element === undefined) return null
+      if (typeof needle !== 'string' || needle === '') return null
+      if (typeof document === 'undefined' || document === null) return null
+      if (typeof document.createTreeWalker !== 'function' || typeof document.createRange !== 'function') return null
+      let walker = null
+      try { walker = document.createTreeWalker(element, 4 /* SHOW_TEXT */) } catch (error) { return null }
+      const lower = needle.toLowerCase()
+      let node = null
+      try { node = walker.nextNode() } catch (error) { return null }
+      let best = null
+      while (node !== null) {
+        const text = typeof node.nodeValue === 'string' ? node.nodeValue : ''
+        // 少数语言小写化会改变长度（如 İ → i̇），那时偏移量对不上，退回区分大小写。
+        const folded = text.toLowerCase()
+        const haystack = folded.length === text.length ? folded : text
+        const query = folded.length === text.length ? lower : needle
+        let at = haystack.indexOf(query)
+        while (at !== -1) {
+          const score = context === null
+            ? 0
+            : occurrenceScore(
+                text.slice(Math.max(0, at - CONTEXT_CHARS), at),
+                text.slice(at + needle.length, at + needle.length + CONTEXT_CHARS),
+                context,
+              )
+          if (best === null || score > best.score) {
+            try {
+              const range = document.createRange()
+              range.setStart(node, at)
+              range.setEnd(node, at + needle.length)
+              best = { range, score }
+            } catch (error) { /* 忽略 */ }
+          }
+          at = haystack.indexOf(query, at + 1)
+        }
+        try { node = walker.nextNode() } catch (error) { node = null }
+      }
+      return best
+    }
+
+    /** 在已渲染正文中定位，容忍换行和全半角差异，并用片段上下文挑最吻合的段落。 */
     function matchingPassage (row, hit) {
       const needle = normalizePassageText(hit?.query)
       if (!needle) return row
@@ -1042,32 +1215,188 @@ window.__ModuleLoader__.load({
 
       const parts = String(hit.snippet ?? '').split(/…|\.\.\./).map(normalizePassageText)
         .filter(part => part.includes(needle))
+      const context = snippetContext(hit?.snippet, needle)
       const candidates = Array.from(row.querySelectorAll?.('p,li,pre,td,blockquote,h1,h2,h3,h4') ?? [])
         .filter(element => element.getClientRects().length > 0)
         .map(element => ({ element, text: normalizePassageText(element.innerText) }))
         .filter(candidate => candidate.text.includes(needle))
+      // 有片段上下文时按吻合度挑；没有 TreeWalker 或没有上下文时退回「第一个含原词的候选」。
+      let best = null
+      if (context !== null) {
+        for (const candidate of candidates) {
+          const found = bestMatchIn(candidate.element, needle, context)
+          if (found === null) continue
+          if (best === null || found.score > best.score) best = { element: candidate.element, score: found.score }
+        }
+      }
+      if (best !== null) return best.element
       return candidates.find(candidate => parts.some(part => candidate.text.includes(part)))?.element
         ?? candidates[0]?.element
         ?? (normalizePassageText(row.innerText).includes(needle) ? row : null)
     }
 
-    function findTurnRow (scroller, turn, hit) {
-      if (scroller === null) return null
+    /** 某一轮里已渲染（未隐藏、有几何）的行。 */
+    function turnRows (scroller, turn) {
+      if (scroller === null || scroller === undefined) return []
       let rows
       try {
         rows = scroller.querySelectorAll('[data-chat-turn="' + String(turn) + '"]')
-      } catch (error) {
-        return null
-      }
+      } catch (error) { return [] }
+      const out = []
       for (const row of rows) {
-        if (row.hasAttribute('hidden')) continue
+        if (typeof row.hasAttribute === 'function' && row.hasAttribute('hidden')) continue
         try {
           if (typeof row.getClientRects === 'function' && row.getClientRects().length === 0) continue
         } catch (error) { /* 忽略 */ }
-        const passage = matchingPassage(row, hit)
-        if (passage !== null) return passage
+        out.push(row)
       }
-      return null
+      return out
+    }
+
+    /** 一处命中与片段上下文的吻合度（没有片段 / 没有 TreeWalker 时返回 0）。 */
+    function passageScore (passage, hit) {
+      if (passage === null || passage === undefined) return -1
+      const needle = normalizePassageText(hit?.query)
+      if (needle === '') return 0
+      const context = snippetContext(String(hit?.snippet ?? ''), needle)
+      if (context === null) return 0
+      const found = bestMatchIn(passage, needle, context)
+      return found === null ? 0 : found.score
+    }
+
+    /**
+     * 展开这一轮里被折叠的过程分组。
+     *
+     * DSH 把「已完成，用时 …」这类过程收成可折叠分组，更早的 assistant 事件就藏在里面：
+     * 它们的段落没有几何，永远匹配不到，于是会闪到同一轮里**后面**那段同样含关键词的
+     * 可见内容上 —— 也就是「跳到同一会话另一个地方」的真凶。
+     *
+     * DOM 契约（0.3.0-rc.1）：
+     * - 过程分组行带 `data-chat-turn` + `data-step-process`，展开时多一个 `data-group-expanded-mode`；
+     * - 组头/开关是带 `aria-expanded` 的 button，折叠时 `aria-expanded="false"`；
+     * - 轮次过程节点另有 `data-turn-process="<turn>"`。
+     * @returns {number} 实际点开的折叠头数量
+     */
+    function expandCollapsedTurn (turn) {
+      if (typeof document === 'undefined' || document === null) return 0
+      const scroller = findScroller()
+      if (scroller === null) return 0
+      const targets = []
+      const push = function (button) {
+        if (button === null || button === undefined) return
+        if (targets.indexOf(button) !== -1) return
+        targets.push(button)
+      }
+      const selector = '[data-chat-turn="' + String(turn) + '"]'
+      try {
+        for (const button of Array.from(scroller.querySelectorAll('button[data-turn-process="' + String(turn) + '"]'))) {
+          if (button.getAttribute?.('aria-expanded') === 'false') push(button)
+        }
+      } catch (error) { /* 忽略 */ }
+      for (const groupSelector of [selector + '[data-step-process]', selector + ' [data-step-process]']) {
+        let groups = []
+        try { groups = Array.from(scroller.querySelectorAll(groupSelector)) } catch (error) { groups = [] }
+        for (const group of groups) {
+          // 已经展开的不动
+          if (group.getAttribute?.('data-group-expanded-mode') !== null) continue
+          const header = group.querySelector?.('button[aria-expanded="false"]')
+          if (header !== null && header !== undefined) push(header)
+        }
+      }
+      let clicked = 0
+      for (const button of targets) {
+        try {
+          if (button.disabled === true) continue
+          button.click()
+          clicked += 1
+        } catch (error) { /* 忽略 */ }
+      }
+      if (clicked > 0) debugLog('jump: 展开折叠的过程分组', { turn, clicked })
+      return clicked
+    }
+
+    /** 该轮已渲染的行里，与命中吻合的那一处。 */
+    function passageInTurn (scroller, turn, hit) {
+      // 同一轮可能有多个 assistant 事件（每个都是一个 flow 行）：取吻合度最高的那个，
+      // 而不是 DOM 里第一个含关键词的 —— 否则会落到同轮的另一条消息上。
+      let best = null
+      for (const row of turnRows(scroller, turn)) {
+        const passage = matchingPassage(row, hit)
+        if (passage === null) continue
+        const score = passageScore(passage, hit)
+        if (best === null || score > best.score) best = { passage, score }
+      }
+      return best === null ? null : best.passage
+    }
+
+    /**
+     * 定位命中所在的那一处。
+     *
+     * 先用轮次找，再用命中片段（snippet）的上下文校验：对得上就认这一轮；
+     * 对不上说明轮次编号可能因编辑 / 重写漂移（DSH 里 branch 会让编号变化），
+     * 于是在前后 NEIGHBOUR_TURNS 轮里找上下文明显更吻合的那一处 —— 这就是
+     * 「跳到同一会话里另一个含相同关键字的地方」的修法。
+     */
+    function findTurnRow (scroller, turn, hit) {
+      if (scroller === null) return null
+      const passage = passageInTurn(scroller, turn, hit)
+      if (passage === null) return null
+      const needle = normalizePassageText(hit?.query)
+      if (needle === '') return passage
+      const context = snippetContext(hit?.snippet, needle)
+      if (context === null) return passage
+      const exact = bestMatchIn(passage, needle, context)
+      const exactScore = exact === null ? 0 : exact.score
+      // 目标轮里只要有一点点上下文吻合，就认为轮次没错（片段与 DOM 的差异很常见，
+      // 别因为分数不高就跑去邻轮，那反而会「跳到另一个地方」）。
+      if (exactScore > 0) return passage
+      let better = null
+      for (let delta = 1; delta <= NEIGHBOUR_TURNS; delta += 1) {
+        for (const candidateTurn of [turn - delta, turn + delta]) {
+          if (!(candidateTurn > 0)) continue
+          const candidate = passageInTurn(scroller, candidateTurn, hit)
+          if (candidate === null) continue
+          const found = bestMatchIn(candidate, needle, context)
+          const score = found === null ? 0 : found.score
+          if (better === null || score > better.score) better = { element: candidate, score, turn: candidateTurn }
+        }
+      }
+      if (better !== null && better.score >= STRONG_CONTEXT_SCORE) {
+        debugLog('jump: 命中与轮次编号不一致，落到相邻轮', {
+          want: turn,
+          got: better.turn,
+          exactScore,
+          betterScore: better.score,
+        })
+        return better.element
+      }
+      return passage
+    }
+
+    /**
+     * 找命中的那一处，必要时先展开折叠内容。
+     *
+     * 同一轮里更早的 assistant 事件会被收进「已完成，用时 …」的折叠过程分组；
+     * 它们的段落没有几何、永远匹配不到，于是会落到同一轮后面那段可见的、同样
+     * 含关键词的内容上。所以「吻合度很弱」或「什么都没找到」时，先展开这一轮的
+     * 折叠分组再找一次。
+     *
+     * @returns {Promise<Element|null>} 命中的段落（找不到返回 null）
+     */
+    async function locatePassage (scroller, turn, hit, generation) {
+      const current = findTurnRow(scroller, turn, hit)
+      const score = passageScore(current, hit)
+      const needle = normalizePassageText(hit?.query)
+      const context = needle === '' ? null : snippetContext(String(hit?.snippet ?? ''), needle)
+      // 找到了而且吻合：直接用。
+      if (current !== null && (context === null || score >= STRONG_CONTEXT_SCORE)) return current
+      // 什么都没找到、或者对不上：折叠里可能才是目标。
+      if (expandCollapsedTurn(turn) === 0) return current
+      await sleep(140)
+      if (typeof generation === 'number' && generation !== jumpGeneration) return current
+      const next = findTurnRow(findScroller() ?? scroller, turn, hit)
+      if (next === null) return current
+      return passageScore(next, hit) > score ? next : current
     }
 
     /** 当前滚动容器是否已经切到目标会话（没有该标记时保持向后兼容）。 */
@@ -1079,6 +1408,41 @@ window.__ModuleLoader__.load({
         return root.getAttribute('data-conversation-session') === sessionId
       } catch (error) {
         return true
+      }
+    }
+
+    /** 轨道刻度是否属于目标会话（找不到会话根节点时不阻塞，保持向后兼容）。 */
+    function railBelongsToSession (anchor, sessionId) {
+      if (typeof sessionId !== 'string' || sessionId === '') return true
+      try {
+        const root = typeof anchor?.closest === 'function' ? anchor.closest('[data-conversation-session]') : null
+        if (root === null || root === undefined) return true
+        return root.getAttribute('data-conversation-session') === sessionId
+      } catch (error) {
+        return true
+      }
+    }
+
+    /**
+     * 等目标会话挂到滚动容器上：轮数多的会话首屏慢，固定睡 120ms 会
+     * 在旧会话的 DOM 里点轨道（点错会话，或者点击被宿主的导航覆盖掉）。
+     * @param {string} sessionId 目标会话；空串直接按 initialDelayMs 睡一下返回 true
+     * @param {number} initialDelayMs 先睡多久再开始轮询
+     * @param {number} timeoutMs 最多等多久
+     * @returns {Promise<boolean>} 是否等到了目标会话（超时返回 false，调用方可以继续尝试）
+     */
+    async function waitForTargetSession (sessionId, initialDelayMs, timeoutMs) {
+      if (typeof sessionId !== 'string' || sessionId === '') {
+        await sleep(initialDelayMs)
+        return true
+      }
+      if (initialDelayMs > 0) await sleep(initialDelayMs)
+      const deadline = Date.now() + Math.max(0, timeoutMs)
+      for (;;) {
+        const scroller = findScroller()
+        if (scroller !== null && isTargetSession(scroller, sessionId)) return true
+        if (Date.now() >= deadline) return false
+        await sleep(60)
       }
     }
 
@@ -1314,17 +1678,62 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 找轨道锚点：优先挑带轮次文案的 data-index 刻度（避免误拿页面里其它
-     * data-index 按钮），找不到再退回 document.querySelector('button[data-index]')。
+     * 估算刻度真实间距：用两个已挂载刻度的 offsetTop 差 / data-index 差算出。
+     *
+     * 长会话里轨道被压缩，间距远小于 10px；按固定 10px 估算会把目标算到轨道外面，
+     * 微调也够不回来（这就是「轮数多的时候跳不过去」的直接原因之一）。
+     * @returns {{pitch: number, base: (number|null)}} pitch 为每个 index 的像素高度，
+     *   base 为 index=0 的估算 offsetTop（无法采样时 base 为 null，调用方按 0 处理）
      */
-    function findRailAnchor () {
+    function railTickGeometry (root) {
+      const samples = []
+      for (const button of queryRailButtons(root)) {
+        const index = railDataIndex(button)
+        if (!Number.isFinite(index)) continue
+        const top = button === null || button === undefined ? Number.NaN : Number(button.offsetTop)
+        if (!Number.isFinite(top)) continue
+        samples.push({ index, top })
+      }
+      if (samples.length < 2) return { pitch: RAIL_TICK_PX, base: null }
+      samples.sort(function (left, right) { return left.index - right.index })
+      for (let i = 1; i < samples.length; i += 1) {
+        const deltaIndex = samples[i].index - samples[i - 1].index
+        const deltaTop = samples[i].top - samples[i - 1].top
+        if (!(deltaIndex > 0) || !(deltaTop > 0)) continue
+        const pitch = deltaTop / deltaIndex
+        return { pitch, base: samples[i].top - samples[i].index * pitch }
+      }
+      return { pitch: RAIL_TICK_PX, base: null }
+    }
+
+    /**
+     * 找轨道锚点：优先挑「属于目标会话」且带轮次文案的 data-index 刻度。
+     *
+     * 换会话时旧会话的轨道可能还挂着（轮数越多，切得越慢），以前会直接点它，
+     * 于是出现「打开了会话但没跳到对应轮」。
+     * @param {string} [sessionId] 目标会话；空串表示不挑会话
+     */
+    function findRailAnchor (sessionId) {
       if (typeof document === 'undefined' || document === null) return null
+      const candidates = []
       try {
-        for (const button of Array.from(document.querySelectorAll('button[data-index]'))) {
-          if (railLabelTurn(button) > 0) return button
-        }
+        for (const button of Array.from(document.querySelectorAll('button[data-index]'))) candidates.push(button)
       } catch (error) { /* 忽略 */ }
-      try { return document.querySelector('button[data-index]') } catch (error) { return null }
+      if (candidates.length === 0) {
+        // 有些宿主（以及测试替身）只实现了 querySelector。
+        try {
+          const single = document.querySelector('button[data-index]')
+          if (single !== null && single !== undefined) candidates.push(single)
+        } catch (error) { /* 忽略 */ }
+      }
+      if (candidates.length === 0) return null
+      for (const button of candidates) {
+        if (railBelongsToSession(button, sessionId) && railLabelTurn(button) > 0) return button
+      }
+      for (const button of candidates) {
+        if (railBelongsToSession(button, sessionId)) return button
+      }
+      return null
     }
 
     /**
@@ -1357,11 +1766,15 @@ window.__ModuleLoader__.load({
         : RAIL_RETRY_MS
       // 新一轮跳转开始后，旧跳转不应再点刻度（会把新会话滚到别处）。
       const aborted = typeof settings.railAbort === 'function' ? settings.railAbort : null
+      const sessionId = typeof settings.sessionId === 'string' ? settings.sessionId : ''
 
       let anchor = null
-      try { anchor = findRailAnchor() } catch (error) { anchor = null }
+      try { anchor = findRailAnchor(sessionId) } catch (error) { anchor = null }
       if (anchor === null || anchor === undefined) {
-        debugLog('rail: 未找到轮次轨道（没有 button[data-index]）', { turn: targetTurn })
+        debugLog('rail: 未找到可用轮次轨道（没有 button[data-index]，或轨道属于其它会话）', {
+          turn: targetTurn,
+          sessionId,
+        })
         return false
       }
 
@@ -1373,6 +1786,8 @@ window.__ModuleLoader__.load({
       /** 在当前已挂载的刻度里找一次并点击。 */
       const tryClick = function () {
         if (aborted !== null && aborted()) return false
+        // 轨道可能在微调过程中被宿主换掉；点之前再确认一次会话，避免点错会话。
+        if (!railBelongsToSession(anchor, sessionId)) return false
         lookups += 1
         const button = findRailTargetButton(targetTurn, mapping, root)
         if (button === null) return false
@@ -1402,15 +1817,20 @@ window.__ModuleLoader__.load({
         return false
       }
 
-      // 估算位置：刻度约 10px 一个，把目标落在轨道视口中间。
+      // 估算位置：优先用实测刻度间距（长会话里轨道会被压缩），把目标落在轨道视口中间。
+      const geometry = railTickGeometry(root)
+      const pitch = Number.isFinite(geometry.pitch) && geometry.pitch > 0 ? geometry.pitch : RAIL_TICK_PX
+      const base = geometry.base === null || !Number.isFinite(geometry.base) ? 0 : geometry.base
       const expected = railExpectedIndex(targetTurn, mapping)
       const viewport = Number(scroller.clientHeight) > 0 ? Number(scroller.clientHeight) : 0
-      let position = Math.max(0, expected * RAIL_TICK_PX - Math.round(viewport / 2))
+      let position = Math.max(0, base + expected * pitch - Math.round(viewport / 2))
       debugLog('rail: 估算位置', {
         turn: targetTurn,
         expectedIndex: expected,
         confirmed: mapping.confirmed === true,
         delta: mapping.confirmed === true ? mapping.delta : 0,
+        pitch,
+        base: geometry.base,
         scrollTop: position,
       })
       try { scroller.scrollTop = position } catch (error) { /* 忽略 */ }
@@ -1456,24 +1876,151 @@ window.__ModuleLoader__.load({
     /** 上一次高亮的节点与计时器：连续跳转时先清掉旧的。 */
     let highlightedRow = null
     let highlightTimer = null
+    /** 落点高亮的上下文（跨 tick 复用）：节点被宿主重渲染换掉时靠它重新挂上。 */
+    let flashState = null
+    /** watchdog 间隔：只保证「高亮还在」，不重新落点。 */
+    const FLASH_WATCHDOG_MS = 600
 
-    /** 高亮目标节点 2 秒；同一轮/跨轮连续跳转都先清掉上一个。 */
-    function flash (row) {
+    /**
+     * 落点确认留多久：跳得越慢留得越久。
+     *
+     * 长会话常常要几秒才到位，固定时长会在「还在等」的时候就已经闪完了，
+     * 用户会以为没跳到。所以按耗时补偿，最多再多留 10 秒（= 最长 25 秒）。
+     */
+    function highlightHoldFor (startedAt) {
+      const elapsed = Number.isFinite(startedAt) ? Date.now() - startedAt : 0
+      return HIGHLIGHT_MS + Math.min(HIGHLIGHT_MAX_BONUS_MS, Math.max(0, elapsed - 1000))
+    }
+
+    /** 命中文字的高亮名（对应 STYLES 里的 ::highlight(dsj-match)）。 */
+    const MATCH_HIGHLIGHT_NAME = 'dsj-match'
+    /** 现在是否挂着命中文字高亮。 */
+    let matchedHighlight = false
+
+    /** 是否支持 CSS Custom Highlight API（Chromium 105+ / Electron 24+）。 */
+    function supportsHighlights () {
+      try {
+        return typeof CSS !== 'undefined' && CSS !== null && CSS.highlights !== undefined &&
+          typeof Highlight === 'function'
+      } catch (error) { return false }
+    }
+
+    /**
+     * 把命中的那一句高亮出来。
+     *
+     * 用 CSS Custom Highlight API：只登记一个 Range 和一条 ::highlight() 规则，
+     * **不插节点、不改文字**，所以宿主 React 重渲染不会打架，也不需要撤销 DOM。
+     * 不支持的环境（老 Chromium / 测试沙箱）静默跳过，整段闪烁照旧。
+     */
+    function markMatched (range) {
+      if (range === null || range === undefined) return false
+      if (!supportsHighlights()) return false
+      try {
+        CSS.highlights.set(MATCH_HIGHLIGHT_NAME, new Highlight(range))
+        matchedHighlight = true
+        return true
+      } catch (error) { return false }
+    }
+
+    /** 撤掉命中文字高亮（幂等；没有挂过就什么都不做）。 */
+    function clearMatched () {
+      if (!matchedHighlight) return
+      matchedHighlight = false
+      try { CSS.highlights.delete(MATCH_HIGHLIGHT_NAME) } catch (error) { /* 忽略 */ }
+    }
+
+    /** 收掉落点高亮（类、文字高亮、watchdog），并清空上下文。 */
+    function stopFlash () {
+      if (highlightTimer !== null) {
+        clearInterval(highlightTimer)
+        highlightTimer = null
+      }
+      if (highlightedRow !== null) {
+        try { highlightedRow.classList.remove('dsj-jump-flash') } catch (error) { /* 忽略 */ }
+      }
+      highlightedRow = null
+      flashState = null
+      clearMatched()
+    }
+
+    /**
+     * 重新把落点高亮挂到当前 DOM 上。
+     *
+     * 宿主的 React 会重渲染（懒加载、展开折叠分组、流式结束都会换节点）：
+     * 原来那个节点一旦被换掉，class 和 Range 就都没了 —— 用户看到的就是
+     * 「闪了两下就不闪了」。所以 watchdog 每 600ms 校验一次，必要时重新找回落点。
+     * @returns {boolean} 这一次是否确认高亮还在
+     */
+    function reapplyFlash () {
+      const state = flashState
+      if (state === null) return false
+      const needle = state.needle
+      const context = typeof needle === 'string' && needle !== ''
+        ? snippetContext(String(state.snippet ?? ''), normalizePassageText(needle))
+        : null
+      const alive = highlightedRow !== null && highlightedRow.isConnected !== false
+      if (alive) {
+        // 节点还在：文字节点可能被换掉，重新登记一次文字高亮。
+        if (context !== null) {
+          const found = bestMatchIn(highlightedRow, needle, context)
+          if (found !== null) markMatched(found.range)
+        }
+        return true
+      }
+      const scroller = findScroller()
+      if (scroller === null) return false
+      const next = findTurnRow(scroller, state.turn, state.hit)
+      if (next === null) return false
+      highlightedRow = next
+      try { next.classList.add('dsj-jump-flash') } catch (error) { /* 忽略 */ }
+      if (context !== null) {
+        const found = bestMatchIn(next, needle, context)
+        if (found !== null) markMatched(found.range)
+      }
+      return true
+    }
+
+    /** watchdog 的一次心跳：到期收掉，否则保证高亮还在。 */
+    function flashTick () {
+      if (flashState === null) {
+        stopFlash()
+        return
+      }
+      if (Date.now() >= flashState.deadline) {
+        stopFlash()
+        return
+      }
+      reapplyFlash()
+    }
+
+    /**
+     * 高亮目标节点；同一轮/跨轮连续跳转都先清掉上一个。
+     *
+     * 高亮默认留 15 秒（跳得慢还会加长），期间由 watchdog 负责「别被重渲染吃掉」。
+     * @param {Element} row 目标节点
+     * @param {{holdMs?: number, needle?: string, snippet?: string, turn?: number, hit?: object}} [options]
+     */
+    function flash (row, options) {
+      const settings = options !== null && typeof options === 'object' ? options : {}
+      const holdMs = Number.isFinite(settings.holdMs) && settings.holdMs > 0 ? settings.holdMs : HIGHLIGHT_MS
       try {
         if (highlightTimer !== null) {
-          clearTimeout(highlightTimer)
+          clearInterval(highlightTimer)
           highlightTimer = null
         }
-        if (highlightedRow !== null) {
+        if (highlightedRow !== null && highlightedRow !== row) {
           try { highlightedRow.classList.remove('dsj-jump-flash') } catch (error) { /* 忽略 */ }
         }
         highlightedRow = row
         row.classList.add('dsj-jump-flash')
-        highlightTimer = setTimeout(function () {
-          try { row.classList.remove('dsj-jump-flash') } catch (error) { /* 忽略 */ }
-          if (highlightedRow === row) highlightedRow = null
-          highlightTimer = null
-        }, HIGHLIGHT_MS)
+        flashState = {
+          deadline: Date.now() + holdMs,
+          needle: typeof settings.needle === 'string' ? settings.needle : '',
+          snippet: typeof settings.snippet === 'string' ? settings.snippet : '',
+          turn: Number.isFinite(settings.turn) ? settings.turn : 0,
+          hit: settings.hit ?? null,
+        }
+        highlightTimer = setInterval(flashTick, FLASH_WATCHDOG_MS)
       } catch (error) { /* 忽略 */ }
     }
 
@@ -1491,10 +2038,129 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 先居中对齐，再校验是否真的落入视口；不在则重试一次。
-     * 仍不在视口时只警告，不判失败（目标已加载即算跳转成功）。
+     * 在元素内找 needle 的第一处文本命中，返回它的 Range（只读，不改 DOM）。
+     * 折叠内容、找不到、或环境没有 TreeWalker/Range 时返回 null。
      */
-    async function revealRow (row, scroller) {
+    function findMatchRange (element, needle) {
+      const query = typeof needle === 'string' ? needle : ''
+      if (query === '' || element === null || element === undefined) return null
+      const found = bestMatchIn(element, query, null)
+      return found === null ? null : found.range
+    }
+
+    /** Range 的几何；不可见（折叠 / display:none）时返回 null。 */
+    function rangeRect (range) {
+      try {
+        const rect = range.getBoundingClientRect()
+        if (!rect) return null
+        if (!(rect.height > 0) && !(rect.width > 0)) return null
+        return rect
+      } catch (error) { return null }
+    }
+
+    /**
+     * 把命中文本对齐到视口上方 REVEAL_ANCHOR_RATIO 处。
+     * 只动会话滚动容器（不用 scrollIntoView，避免顺带滚动页面或外层容器）。
+     * @returns 对齐后是否仍在视口内
+     */
+    function alignRange (range, scroller) {
+      const rect = rangeRect(range)
+      if (rect === null || scroller === null || scroller === undefined) return false
+      let port = null
+      try { port = scroller.getBoundingClientRect() } catch (error) { return false }
+      if (port === null) return false
+      // 真实 DOM 的 rect 一定有 height；缺失时用 top/bottom 兜底，免得环境差异直接放弃对齐。
+      const portHeight = port.height > 0 ? port.height : (port.bottom - port.top)
+      if (!(portHeight > 0)) return false
+      const wantedTop = port.top + portHeight * REVEAL_ANCHOR_RATIO - rect.height / 2
+      const delta = rect.top - wantedTop
+      if (Math.abs(delta) > 1) {
+        try {
+          const max = typeof scroller.scrollHeight === 'number' && typeof scroller.clientHeight === 'number'
+            ? Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+            : Number.POSITIVE_INFINITY
+          scroller.scrollTop = Math.min(max, Math.max(0, scroller.scrollTop + delta))
+        } catch (error) { /* 忽略 */ }
+      }
+      // 用写入之后的几何判断「是否真的落进视口」，而不是写入前的。
+      const after = rangeRect(range) ?? rect
+      return after.top >= port.top + 1 && after.bottom <= port.bottom - 1
+    }
+
+    /**
+     * 精确落点：按命中文本对齐，并等布局稳定后再校准一次。
+     *
+     * 「跳得不准」的两个来源都在这里处理：
+     * 1. 只居中整段时，命中的那一句可能落在视口外（段落比视口还高时更明显）；
+     * 2. 落位后宿主的懒加载 / 图片 / 代码高亮会改内容高度，位置跟着漂。
+     * 所以按文本范围定位，并连续测量到连续两次一致（最多 REVEAL_SETTLE_MS）。
+     *
+     * @returns 是否用文本范围完成了对齐（false 表示找不到范围，调用方退回整块居中）
+     */
+    async function revealMatched (element, scroller, needle, snippet, generation) {
+      const context = typeof snippet === 'string' && snippet !== ''
+        ? snippetContext(snippet, normalizePassageText(needle))
+        : null
+      let best = bestMatchIn(element, needle, context)
+      let range = best === null ? null : best.range
+      if (range === null) return false
+      markMatched(range)
+      let previousTop = null
+      const startedAt = Date.now()
+      for (;;) {
+        if (typeof generation === 'number' && generation !== jumpGeneration) return false
+        if (!alignRange(range, scroller)) {
+          // 对不进去（容器几何缺失或已折叠）就不再挣扎，交给整块居中兜底。
+          if (rangeRect(range) === null) return false
+        }
+        await sleep(REVEAL_SETTLE_POLL_MS)
+        if (typeof generation === 'number' && generation !== jumpGeneration) return false
+        // 懒加载可能换掉文本节点：重新取一份，旧 Range 已失效就重新登记高亮
+        const again = bestMatchIn(element, needle, context)
+        if (again !== null && again.range !== range) {
+          range = again.range
+          markMatched(range)
+        }
+        const after = rangeRect(range)
+        if (after === null) return false
+        const stable = previousTop !== null && Math.abs(after.top - previousTop) <= REVEAL_STABLE_PX
+        if (stable || Date.now() - startedAt >= REVEAL_SETTLE_MS) {
+          // 最后一次校准：把稳定过程里积累的位移吃掉
+          const settled = alignRange(range, scroller)
+          debugLog('reveal: 文本落点', { stable, top: after.top, ms: Date.now() - startedAt })
+          return settled
+        }
+        previousTop = after.top
+      }
+    }
+
+    /**
+     * 把命中位置送进视口。
+     *
+     * 有命中词时先走**精确落点**（按文本范围对齐 + 等布局稳定）；
+     * 找不到文本范围（折叠内容、换行/全半角差异）时退回整块居中，
+     * 并保留原来的「滚动后校验一次」。
+     * 仍不在视口时只警告，不判失败（目标已加载即算跳转成功）。
+     *
+     * @param {Element} row 段落或整轮节点
+     * @param {Element} scroller 会话滚动容器
+     * @param {{needle?: string, generation?: number}} [context]
+     */
+    async function revealRow (row, scroller, context) {
+      const settings = context !== null && typeof context === 'object' ? context : {}
+      // 新一次跳转开始：上一次的命中文字高亮先撤掉，避免两句同时亮着。
+      clearMatched()
+      if (typeof settings.needle === 'string' && settings.needle !== '') {
+        let matched = false
+        try {
+          matched = await revealMatched(row, scroller, settings.needle, settings.snippet, settings.generation)
+        } catch (error) {
+          debugLog('reveal: 精确落点异常，退回整块居中', String(error))
+          matched = false
+        }
+        if (matched) return true
+        debugLog('reveal: 未找到命中文本范围，退回整块居中', { needle: settings.needle })
+      }
       try {
         row.scrollIntoView({ block: 'center' })
       } catch (error) {
@@ -1512,7 +2178,8 @@ window.__ModuleLoader__.load({
       if (!isRowVisible(row, scroller)) {
         console.warn('[dsh-search-jump] 目标节点已加载，但滚动后未确认落入视口。')
       }
-      return true
+      // 没确认落进视口就如实返回 false：调用方据此提示「没跳到」。
+      return isRowVisible(row, scroller)
     }
 
     /** 慢路径自适应轮询间隔：前 5 次 250ms，之后 400ms。 */
@@ -1590,11 +2257,18 @@ window.__ModuleLoader__.load({
       const generation = ++jumpGeneration
       const startedAt = Date.now()
       lastJumpFailure = ''
+      lastJumpPartial = false
 
-      // 等 openSession 完成首屏切换，避免在旧会话 DOM 里误判。
+      // 等 openSession 真的把目标会话挂上：轮数越多首屏越慢，固定睡 120ms 会在旧会话的
+      // DOM 里点轨道，于是「打开了会话却没跳到对应轮」。超时也继续尝试（只是记一笔）。
       const initialDelayMs = Number.isFinite(settings.initialDelayMs) ? settings.initialDelayMs : JUMP_INITIAL_DELAY_MS
-      await sleep(initialDelayMs)
+      const sessionWaitCap = Number.isFinite(settings.timeoutMs) ? settings.timeoutMs : JUMP_SESSION_WAIT_MS
+      const sessionWaitMs = Number.isFinite(settings.sessionWaitMs)
+        ? settings.sessionWaitMs
+        : Math.min(JUMP_SESSION_WAIT_MS, sessionWaitCap)
+      const sessionReady = await waitForTargetSession(targetSessionId, initialDelayMs, sessionWaitMs)
       if (generation !== jumpGeneration) return false
+      debugLog('jump: 会话就绪', { ready: sessionReady, wanted: targetSessionId, waitedMs: sessionWaitMs })
 
       // —— 快路径：轮次轨道 ——
       let railClicked = false
@@ -1612,10 +2286,39 @@ window.__ModuleLoader__.load({
       if (railClicked) {
         const wait = await waitRailTurn(targetTurn, targetSessionId, settings, generation)
         if (wait.row !== null) {
-          await revealRow(wait.row, wait.scroller)
-          flash(wait.row)
+          const row = (await locatePassage(wait.scroller, targetTurn, settings.hit, generation)) ?? wait.row
+          const reveal = await revealRow(row, wait.scroller, {
+            needle: settings.hit?.query, snippet: settings.hit?.snippet, generation,
+          })
+          flash(row, { holdMs: highlightHoldFor(startedAt), needle: settings.hit?.query, snippet: settings.hit?.snippet, turn: targetTurn, hit: settings.hit })
+          if (reveal === false) {
+            lastJumpPartial = true
+            lastJumpFailure = `已到第 ${targetTurn} 轮，但页面没有滚动过去（可能被宿主的滚动覆盖）。可以手动滚动看看，或点重试。`
+            logJumpDone('rail-partial', targetTurn, startedAt)
+            return false
+          }
           logJumpDone('rail', targetTurn, startedAt)
           return true
+        }
+        // 点的是「加载并跳转到第 N 轮」时宿主可能还在慢慢加载：再给这一轮本身一次
+        // （不带原词要求的）机会。它一旦出现就停在那一轮，不回退慢路径 —— 回退会把
+        // scrollTop 拽回顶部，等于把刚完成的跳转撤销掉，也就是「打开了会话却没跳过去」。
+        const settleSettings = {
+          ...settings,
+          hit: undefined,
+          railTimeoutMs: Number.isFinite(settings.railSettleTimeoutMs)
+            ? settings.railSettleTimeoutMs
+            : RAIL_LANDED_WAIT_MS,
+        }
+        const settle = await waitRailTurn(targetTurn, targetSessionId, settleSettings, generation)
+        if (settle.row !== null) {
+          await revealRow(settle.row, settle.scroller)
+          flash(settle.row, { holdMs: highlightHoldFor(startedAt), turn: targetTurn })
+          lastJumpPartial = true
+          lastJumpFailure = `已到第 ${targetTurn} 轮，但可见正文中未找到原词。可以展开该轮的折叠内容后重试。`
+          debugLog('rail: 轮次已到但未认到原词，停在原地', { turn: targetTurn, waitedMs: settle.elapsed })
+          logJumpDone('rail-row', targetTurn, startedAt)
+          return false
         }
         const railTimeoutMs = Number.isFinite(settings.railTimeoutMs) ? settings.railTimeoutMs : RAIL_POLL_TIMEOUT_MS
         railMiss = '轨道点击后 ' + Math.max(1, Math.round(railTimeoutMs / 1000)) + 's 内目标轮未出现'
@@ -1646,11 +2349,19 @@ window.__ModuleLoader__.load({
           rowCount: countTurnRows(scroller),
         })
         if (scroller !== null && isTargetSession(scroller, targetSessionId)) {
-          const row = findTurnRow(scroller, targetTurn, settings.hit)
+          const row = await locatePassage(scroller, targetTurn, settings.hit, generation)
           if (row !== null) {
             // 目标一出现就停止轮询：先滚动、校验，再高亮。
-            await revealRow(row, scroller)
-            flash(row)
+            const reveal = await revealRow(row, scroller, {
+              needle: settings.hit?.query, snippet: settings.hit?.snippet, generation,
+            })
+            flash(row, { holdMs: highlightHoldFor(startedAt), needle: settings.hit?.query, snippet: settings.hit?.snippet, turn: targetTurn, hit: settings.hit })
+            if (reveal === false) {
+              lastJumpPartial = true
+              lastJumpFailure = `已到第 ${targetTurn} 轮，但页面没有滚动过去（可能被宿主的滚动覆盖）。可以手动滚动看看，或点重试。`
+              logJumpDone('scroll-partial', targetTurn, startedAt)
+              return false
+            }
             logJumpDone('scroll', targetTurn, startedAt)
             return true
           }
@@ -1659,6 +2370,7 @@ window.__ModuleLoader__.load({
             const loadedRow = findTurnRow(scroller, targetTurn)
             if (loadedRow !== null) {
               await revealRow(loadedRow, scroller)
+              lastJumpPartial = true
               if (generation !== jumpGeneration) return false
               lastJumpFailure = `已到第 ${targetTurn} 轮，但可见正文中未找到原词。可以展开该轮的折叠内容后重试。`
               return false
@@ -1667,7 +2379,8 @@ window.__ModuleLoader__.load({
 
           // 顶到顶部，触发 Chat 的历史自动分页。
           try { scroller.scrollTop = 0 } catch (error) { /* 忽略 */ }
-          if ((attempt + 1) % 3 === 0) clickLoadEarlier()
+          // 长会话要翻很多页，早点开始点「加载更早」（按钮 loading 时会自己 return）。
+          if (attempt % 2 === 0) clickLoadEarlier()
         }
         await sleep(Number.isFinite(settings.intervalMs) ? settings.intervalMs : jumpIntervalFor(attempt))
       }
@@ -1712,14 +2425,23 @@ window.__ModuleLoader__.load({
         } catch (error) { /* 忽略 */ }
       }
 
-      function markFailed (sessionId, turn, message, retries) {
+      /** 失败落盘：partial 表示「到了那一轮，但没停到那一句」。 */
+      function markFailed (sessionId, turn, message, retries, partial) {
         store.set({
           status: 'failed',
           sessionId,
           turn,
           message,
           retries: retries ?? 0,
+          partial: partial === true,
         })
+      }
+
+      /** 这次失败是不是「到了但没对上一句」。 */
+      function partialOf () {
+        try {
+          return typeof deps.isPartial === 'function' ? deps.isPartial() === true : false
+        } catch (error) { return false }
       }
 
       /** 执行一次跳转；turn<=0（标题命中）直接返回 false，不进入失败态。 */
@@ -1734,15 +2456,21 @@ window.__ModuleLoader__.load({
           .then(function () { return deps.jump(turn, { sessionId, hit, ...options }) })
           .then(function (ok) {
             if (ok) {
-              store.set({ status: 'idle', message: '' })
+              store.set({ status: 'idle', message: '', partial: false })
             } else {
-              markFailed(sessionId, turn, failureReason('跳转未完成：未找到轮次轨道，逐页回溯也没找到目标轮次'), 0)
+              markFailed(
+                sessionId,
+                turn,
+                failureReason('跳转未完成：未找到轮次轨道，逐页回溯也没找到目标轮次'),
+                0,
+                partialOf(),
+              )
             }
             return ok
           })
           .catch(function (error) {
             console.warn('[dsh-search-jump] 跳转异常：', error)
-            markFailed(sessionId, turn, error instanceof Error ? error.message : String(error), 0)
+            markFailed(sessionId, turn, error instanceof Error ? error.message : String(error), 0, false)
             return false
           })
       }
@@ -1770,6 +2498,7 @@ window.__ModuleLoader__.load({
                 state.turn,
                 '重试结果：' + failureReason('未找到轮次轨道 / 目标轮次未加载'),
                 retries,
+                partialOf(),
               )
             }
           })
@@ -1786,20 +2515,50 @@ window.__ModuleLoader__.load({
     /** shell.overlay 里的失败提示：可点击重试 / 关闭，不阻塞页面。 */
     function JumpNotice (props) {
       const state = useJumpState()
-      if (state.status !== 'failed') return null
-      return React.createElement('div', { className: 'dsj-toast', role: 'alert' },
-        React.createElement('span', { className: 'dsj-toast-text' },
-          '第 ' + state.turn + ' 轮定位提示：' + state.message),
-        React.createElement('button', {
+      // 跳得慢时先显示「正在定位」，避免用户以为点了没反应；
+      // 失败/只到轮次没到那一句时留着，直到手动关闭或重试。
+      const [slow, setSlow] = React.useState(false)
+      React.useEffect(function () {
+        if (state.status !== 'running') {
+          setSlow(false)
+          return undefined
+        }
+        setSlow(false)
+        const timer = setTimeout(function () { setSlow(true) }, NOTICE_DELAY_MS)
+        return function () { clearTimeout(timer) }
+      }, [state.status, state.turn, state.retries])
+
+      const running = state.status === 'running'
+      const failed = state.status === 'failed'
+      if (!failed && !(running && slow)) return null
+      const partial = failed && state.partial === true
+      const where = state.turn > 0 ? '第 ' + state.turn + ' 轮' : '该轮'
+      let text
+      if (running) {
+        text = '正在定位' + (state.turn > 0 ? '：第 ' + state.turn + ' 轮…' : '…')
+      } else if (partial) {
+        text = '已到' + where + '，但没停到那一句' + (state.message === '' ? '' : '：' + state.message)
+      } else {
+        text = '没跳到' + (state.turn > 0 ? '第 ' + state.turn + ' 轮' : '目标位置') +
+          (state.message === '' ? '' : '：' + state.message)
+      }
+      return React.createElement('div', {
+        className: 'dsj-toast',
+        role: failed ? 'alert' : 'status',
+        'data-kind': running ? 'running' : (partial ? 'partial' : 'failed'),
+      },
+        running ? React.createElement('span', { className: 'dsj-spinner', 'aria-hidden': true }) : null,
+        React.createElement('span', { className: 'dsj-toast-text' }, text),
+        failed ? React.createElement('button', {
           type: 'button',
           className: 'dsj-retry-btn',
           onClick: function () { props.onRetry?.() },
-        }, '重试'),
-        React.createElement('button', {
+        }, '重试') : null,
+        failed ? React.createElement('button', {
           type: 'button',
           className: 'dsj-retry-btn',
           onClick: function () { props.onDismiss?.() },
-        }, '关闭'),
+        }, '关闭') : null,
       )
     }
 
@@ -1870,7 +2629,8 @@ window.__ModuleLoader__.load({
         closePanel,
         store: jumpStore,
         getFailure: function () { return lastJumpFailure },
-        clearFailure: function () { lastJumpFailure = '' },
+        isPartial: function () { return lastJumpPartial },
+        clearFailure: function () { lastJumpFailure = ''; lastJumpPartial = false },
       })
 
       /** 点结果：关面板 → 开会话 → 跳到轮次；标题命中只打开会话。 */
@@ -1878,18 +2638,28 @@ window.__ModuleLoader__.load({
         if (hit === null || typeof hit !== 'object') return
         const sessionId = typeof hit.sessionId === 'string' ? hit.sessionId : ''
         if (sessionId === '') return
+        const turn = Number(hit.turn)
+        const hasTurn = Number.isFinite(turn) && turn > 0
         // openSession 自己会替换主视图引用；先关面板会触发一次导航，
         // 可能把随后的会话打开当成「晚到的提交」取消掉，所以顺序必须是先开会话。
         const opened = openSession(sessionId)
         if (!opened) {
+          // 连会话都没打开也要说清楚，别静默什么都不发生。
+          jumpStore.set({
+            status: 'failed',
+            sessionId,
+            turn: hasTurn ? turn : 0,
+            message: '打不开这个会话（会话导航不可用，或会话已被删除 / 归档）。',
+            retries: 0,
+            partial: false,
+          })
           try { closePanel() } catch (error) { /* ignore */ }
           return
         }
-        const turn = Number(hit.turn)
-        if (Number.isFinite(turn) && turn > 0) {
+        if (hasTurn) {
           jumpController.run(hit)
         } else {
-          jumpStore.set({ status: 'idle', sessionId: '', turn: 0, message: '', retries: 0 })
+          jumpStore.set({ status: 'idle', sessionId: '', turn: 0, message: '', retries: 0, partial: false })
         }
       }
 
@@ -1969,6 +2739,34 @@ window.__ModuleLoader__.load({
         railLabelTurn: railLabelTurn,
         waitRailTurn: waitRailTurn,
         lastJumpFailure: function () { return lastJumpFailure },
+        lastJumpPartial: function () { return lastJumpPartial },
+        highlightHoldFor: highlightHoldFor,
+        highlightMs: HIGHLIGHT_MS,
+        highlightMaxBonusMs: HIGHLIGHT_MAX_BONUS_MS,
+        flashTick: flashTick,
+        reapplyFlash: reapplyFlash,
+        stopFlash: stopFlash,
+        noticeDelayMs: NOTICE_DELAY_MS,
+        findMatchRange: findMatchRange,
+        bestMatchIn: bestMatchIn,
+        snippetContext: snippetContext,
+        occurrenceScore: occurrenceScore,
+        dedupeHits: dedupeHits,
+        dedupeGroups: dedupeGroups,
+        contentKey: contentKey,
+        alignRange: alignRange,
+        revealRow: revealRow,
+        markMatched: markMatched,
+        clearMatched: clearMatched,
+        highlightName: MATCH_HIGHLIGHT_NAME,
+        findRailAnchor: findRailAnchor,
+        railBelongsToSession: railBelongsToSession,
+        railTickGeometry: railTickGeometry,
+        passageScore: passageScore,
+        passageInTurn: passageInTurn,
+        expandCollapsedTurn: expandCollapsedTurn,
+        locatePassage: locatePassage,
+        waitForTargetSession: waitForTargetSession,
         railConfig: {
           tickPx: RAIL_TICK_PX,
           scrollTries: RAIL_SCROLL_TRIES,
@@ -1987,6 +2785,9 @@ window.__ModuleLoader__.load({
         scopeOptions: SCOPE_OPTIONS,
         SearchPage: SearchPage,
         mergeGroups: mergeGroups,
+        appendHits: appendHits,
+        matchingPassage: matchingPassage,
+        turnRows: turnRows,
         autoContinuePlan: autoContinuePlan,
         createRequestTracker: createRequestTracker,
         pageSize: PAGE_SIZE,

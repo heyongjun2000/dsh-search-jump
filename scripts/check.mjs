@@ -1489,11 +1489,67 @@ async function runHostChecks () {
     '修订失效重建后命中并集等于全集',
   )
 
+  // ================================================ 「对话」只搜每轮最终回答
+  section('Host · 「对话」只搜每轮最终回答（中间 step 叙述不算正文）')
+  {
+    // 真实形态：一轮三步，step 的叙述也是 assistant/message，但界面上只有最后那条
+    // 才是正文（中间的被收进「已完成，用时 …」的折叠过程分组）。
+    const log = [
+      { seq: 0, type: 'turn/start', time: 0, data: { turn: 1 } },
+      { seq: 1, type: 'user/message', time: 1000, data: { content: [{ type: 'text', text: '开始排查这个闸' }] } },
+      {
+        seq: 2,
+        type: 'assistant/message',
+        time: 2000,
+        data: { message: { content: [{ type: 'text', text: '中间叙述：先确认闸的位置' }] } },
+      },
+      { seq: 3, type: 'tool/call', time: 3000, data: { name: 'pwsh' } },
+      {
+        seq: 4,
+        type: 'assistant/message',
+        time: 4000,
+        data: { message: { content: [{ type: 'text', text: '最终回答：闸已经接上了' }] } },
+      },
+    ]
+    state.records = [makeRecord('s-steps', 'C:/steps', 100)]
+    state.candidates = [makeCandidate('s-steps', 'C:/steps')]
+    state.starts = { 's-steps': [] }
+    state.rawEvents = { 's-steps': log }
+    state.events = {
+      's-steps': [
+        makeEvent(1, 'user/message', '开始排查这个闸', 1),
+        makeEvent(2, 'assistant/message', '中间叙述：先确认闸的位置', 2),
+        makeEvent(4, 'assistant/message', '最终回答：闸已经接上了', 4),
+      ],
+    }
+    state.updatedAt = { 's-steps': 900 }
+    state.titles = { 's-steps': { title: '闸排查', eventSeq: 1, updatedAt: 900 } }
+    state.failSearchSessions = false
+    state.failEventSessions.clear()
+    state.ignoreEventLimit = false
+    resetCalls()
+
+    const dialogFlat = await call('/search-jump/api/search?view=flat&q='
+      + encodeURIComponent('闸') + '&scope=dialog&limit=10')
+    const dialogSeqs = (dialogFlat.json?.hits ?? []).map((hit) => hit.eventSeq)
+    check(dialogFlat.json?.ok === true, '范围=dialog：请求成功')
+    check(dialogSeqs.includes(4), '范围=dialog：每轮最终回答的命中保留')
+    check(dialogSeqs.includes(1), '范围=dialog：用户消息的命中保留')
+    check(dialogSeqs.includes(2) === false, '范围=dialog：中间 step 的叙述被过滤（它不显示在界面上）')
+
+    const allFlat = await call('/search-jump/api/search?view=flat&q='
+      + encodeURIComponent('闸') + '&scope=all&limit=10')
+    const allSeqs = (allFlat.json?.hits ?? []).map((hit) => hit.eventSeq)
+    check(allFlat.json?.ok === true, '范围=全部+工具：请求成功')
+    check(allSeqs.includes(2), '范围=全部+工具：中间 step 的叙述仍然保留')
+    check(allSeqs.length === 3, '范围=全部+工具：三条都保留')
+  }
+
   // ================================================================ health / 防护
   section('Host · health / 跨站防护')
   const health = await call('/search-jump/api/health')
   check(health.json?.ok === true && health.json?.service === 'dsh-search-jump', 'health 可用')
-  check(health.json?.version === '0.7.5', 'health 版本 = 0.7.0')
+  check(health.json?.version === '0.7.6', 'health 版本 = 0.7.6')
   check(health.json?.defaultSort === 'time', 'health defaultSort=time')
   check(
     health.json?.defaultPageSize === 25 && health.json?.defaultPerSession === 20,
@@ -1718,6 +1774,257 @@ async function runClientChecks () {
   )
 
   check(test.autoContinuePlan?.(0, true, false)?.autoContinue === true, '空页第 1 次自动续拉')
+
+  /* ------------- 去重：同一可见位置 + 用片段上下文锁定那一处 ------------- */
+  section('Client 结果去重与落点消歧')
+
+  check(typeof test.dedupeHits === 'function', 'client 暴露 dedupeHits')
+  const placeA = { sessionId: 's1', turn: 3, role: 'assistant', eventSeq: 11, snippet: '…甲 关键词 乙…' }
+  const placeB = { sessionId: 's1', turn: 3, role: 'assistant', eventSeq: 12, snippet: '…甲 关键词 乙…' }
+  const placeOtherTurn = { sessionId: 's1', turn: 4, role: 'assistant', eventSeq: 13, snippet: '…甲 关键词 乙…' }
+  check(
+    test.dedupeHits([placeA, placeB, placeOtherTurn]).length === 2,
+    '同一会话/轮次/角色/片段的重复命中只保留一条',
+  )
+  check(test.appendHits([placeA], [placeB]).length === 1, 'flat 追加：同一可见位置不再追加')
+  check(
+    test.mergeGroups([{ sessionId: 's1', hits: [placeA] }], [{ sessionId: 's1', hits: [placeB] }])[0].hits.length === 1,
+    '分组跨页：同一可见位置不再追加',
+  )
+  check(
+    test.dedupeHits([
+      { sessionId: 's2', turn: 0, role: 'user', eventSeq: 1 },
+      { sessionId: 's2', turn: 0, role: 'user', eventSeq: 2 },
+    ]).length === 2,
+    '没有片段可比时不误合并',
+  )
+
+  // 同一对话的多个版本分支（不同 sessionId）都含同一段内容：必须各自保留。
+  const branchA = { sessionId: 'branch-1', turn: 3, role: 'assistant', eventSeq: 11, snippet: '…甲 关键词 乙…' }
+  const branchB = { sessionId: 'branch-2', turn: 3, role: 'assistant', eventSeq: 11, snippet: '…甲 关键词 乙…' }
+  check(test.dedupeHits([branchA, branchB]).length === 2, '同一内容在不同版本分支里各自保留，不跨会话合并')
+  check(test.appendHits([branchA], [branchB]).length === 2, 'flat 追加也不跨会话合并')
+  check(
+    test.mergeGroups([{ sessionId: 'branch-1', hits: [branchA] }], [{ sessionId: 'branch-2', hits: [branchB] }]).length === 2,
+    '分组视图里两个版本分支各自成组，不合并',
+  )
+  check(
+    test.dedupeHits([{ sessionId: '', turn: 3, role: 'assistant', eventSeq: 1, snippet: '…甲 关键词 乙…' },
+      { sessionId: '', turn: 3, role: 'assistant', eventSeq: 2, snippet: '…甲 关键词 乙…' }]).length === 2,
+    '会话身份缺失时不做内容去重（不冒险合并）',
+  )
+
+  /** 带文本与几何的假段落：TreeWalker 只认 __text。 */
+  function makePassage (text) {
+    return {
+      __text: text,
+      innerText: text,
+      getAttribute: () => null,
+      getClientRects: () => [{ width: 100, height: 20 }],
+      getBoundingClientRect: () => ({ top: 100, bottom: 120, height: 20, width: 300, left: 0, right: 300 }),
+      scrollCalls: 0,
+      scrollIntoView () { this.scrollCalls += 1 },
+      classList: { added: [], removed: [], add (n) { this.added.push(n) }, remove (n) { this.removed.push(n) } },
+    }
+  }
+
+  /** 假 document：每个元素的文本是一个文本节点，Range 记录偏移并给出几何。 */
+  function installTextDom () {
+    sandbox.document = {
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      createTreeWalker (element) {
+        let done = false
+        return {
+          nextNode: () => (done || typeof element.__text !== 'string'
+            ? null
+            : ((done = true), { nodeValue: element.__text })),
+        }
+      },
+      createRange () {
+        return {
+          setStart (node, at) { this.node = node; this.start = at },
+          setEnd (node, at) { this.end = at },
+          getBoundingClientRect: () => ({ top: 200, bottom: 220, height: 20, width: 80, left: 0, right: 80 }),
+        }
+      },
+    }
+  }
+
+  // 同一段里同一关键词出现两次：按片段上下文挑第二处，而不是第一处。
+  installTextDom()
+  const multiPassage = makePassage('开头 关键词 甲 中间 关键词 乙 结尾')
+  const secondAt = multiPassage.__text.lastIndexOf('关键词')
+  const pickedOccurrence = test.bestMatchIn(multiPassage, '关键词', { before: '中间', after: '乙 结尾' })
+  check(pickedOccurrence?.range?.start === secondAt, '同一段里按上下文挑中第二处命中')
+
+  // 同一轮里两段都含关键词:按片段上下文挑中含命中的那一段。
+  installTextDom()
+  const firstPassage = makePassage('关键词 在这里')
+  const secondPassage = makePassage('上下文甲 关键词 上下文乙')
+  const twoPassageRow = {
+    getAttribute: () => null,
+    innerText: firstPassage.innerText + ' ' + secondPassage.innerText,
+    querySelectorAll: () => [firstPassage, secondPassage],
+  }
+  check(
+    test.matchingPassage(twoPassageRow, { query: '关键词', snippet: '…上下文甲 关键词 上下文乙…' }) === secondPassage,
+    '按片段上下文挑中那一段，而不是第一个含关键词的段落',
+  )
+
+  // 轮次编号漂移：目标轮的上下文对不上，相邻轮的上下文完全吻合 → 落到相邻轮。
+  installTextDom()
+  const driftedPassage = makePassage('别的说法 关键词 别的内容')
+  const realPassage = makePassage('目标上文 关键词 目标下文')
+  const driftedRow = { getAttribute: () => null, innerText: driftedPassage.innerText, querySelectorAll: () => [driftedPassage] }
+  const realRow = { getAttribute: () => null, innerText: realPassage.innerText, querySelectorAll: () => [realPassage] }
+  const turnScroller = {
+    querySelectorAll (selector) {
+      const match = /\[data-chat-turn="(\d+)"\]/.exec(selector)
+      if (match === null) return []
+      const turn = Number(match[1])
+      if (turn === 5) return [driftedRow]
+      if (turn === 6) return [realRow]
+      return []
+    },
+  }
+  const driftHit = { query: '关键词', snippet: '…目标上文 关键词 目标下文…' }
+  check(
+    test.findTurnRow(turnScroller, 5, driftHit) === realPassage,
+    '轮次编号漂移时改落到上下文吻合的相邻轮（不再落到另一个含相同关键词的地方）',
+  )
+  check(test.findTurnRow(turnScroller, 6, driftHit) === realPassage, '目标轮本身就吻合时不动')
+
+  // 目标轮只有部分吻合（分数 > 0）时不跑去邻轮 —— 片段与 DOM 的措辞差异很常见。
+  const partialPassage = makePassage('目标上文 关键词 别的内容')
+  const partialRow = {
+    getAttribute: () => null,
+    innerText: partialPassage.innerText,
+    querySelectorAll: () => [partialPassage],
+  }
+  const partialScroller = {
+    querySelectorAll (selector) {
+      const match = /\[data-chat-turn="(\d+)"\]/.exec(selector)
+      if (match === null) return []
+      const turn = Number(match[1])
+      if (turn === 5) return [partialRow]
+      if (turn === 6) return [realRow]
+      return []
+    },
+  }
+  check(
+    test.findTurnRow(partialScroller, 5, driftHit) === partialPassage,
+    '目标轮只是部分吻合时不改落点（避免又跳到另一个地方）',
+  )
+
+  /* -------- 折叠的过程分组：命中藏在里面时先展开，别落到同轮可见的那段 -------- */
+  section('Client 落点 · 折叠内容（真实案例：同一轮两个 assistant 事件）')
+
+  check(typeof test.locatePassage === 'function', 'client 暴露 locatePassage')
+  check(typeof test.expandCollapsedTurn === 'function', 'client 暴露 expandCollapsedTurn')
+
+  /**
+   * 一轮里两条 assistant 消息：一条被收进「已完成，用时 …」的折叠分组，
+   * 另一条可见、也含同一个关键词（但上下文不同）。
+   */
+  function makeCollapsedTurnDom (initiallyExpanded) {
+    const state = { expanded: initiallyExpanded === true, clicks: 0 }
+    const targetText = '现在把这个闸接到 流式 里，真正发出前替换'
+    const wrongText = '流式本来就是关的（streaming_response: false）'
+
+    function paragraph (text, visible) {
+      return {
+        __text: text,
+        innerText: text,
+        getAttribute: () => null,
+        getClientRects: () => (typeof visible === 'function' ? visible() : (visible ? [{ width: 100, height: 20 }] : [])),
+        getBoundingClientRect: () => ({ top: 100, bottom: 120, height: 20, width: 300, left: 0, right: 300 }),
+        scrollIntoView () {},
+        classList: { added: [], removed: [], add (n) { this.added.push(n) }, remove (n) { this.removed.push(n) } },
+      }
+    }
+
+    const targetParagraph = paragraph(targetText, () => (state.expanded ? [{ width: 100, height: 20 }] : []))
+    const wrongParagraph = paragraph(wrongText, true)
+    const header = {
+      attributes: { 'aria-expanded': 'false' },
+      disabled: false,
+      getAttribute (name) { return this.attributes[name] ?? null },
+      click () {
+        state.clicks += 1
+        state.expanded = true
+        this.attributes['aria-expanded'] = 'true'
+      },
+    }
+    const groupRow = {
+      __text: targetText,
+      get innerText () { return state.expanded ? targetText : '' },
+      hasAttribute: () => false,
+      getAttribute: (name) => (name === 'data-step-process' ? 'true' : null),
+      getClientRects: () => [{ width: 100, height: 20 }],
+      querySelector: (selector) => (selector === 'button[aria-expanded="false"]' && !state.expanded ? header : null),
+      querySelectorAll: () => [targetParagraph],
+      getBoundingClientRect: () => ({ top: 100, bottom: 300, height: 200, width: 400, left: 0, right: 400 }),
+      scrollIntoView () {},
+      classList: { added: [], removed: [], add (n) { this.added.push(n) }, remove (n) { this.removed.push(n) } },
+    }
+    const wrongRow = {
+      __text: wrongText,
+      innerText: wrongText,
+      hasAttribute: () => false,
+      getAttribute: (name) => (name === 'data-chat-flow-kind' ? 'assistant' : null),
+      getClientRects: () => [{ width: 100, height: 20 }],
+      querySelector: () => null,
+      querySelectorAll: () => [wrongParagraph],
+      getBoundingClientRect: () => ({ top: 400, bottom: 420, height: 20, width: 400, left: 0, right: 400 }),
+      scrollIntoView () {},
+      classList: { added: [], removed: [], add (n) { this.added.push(n) }, remove (n) { this.removed.push(n) } },
+    }
+    const scroller = {
+      querySelectorAll (selector) {
+        if (selector === '[data-chat-turn="4"]') return [groupRow, wrongRow]
+        if (selector === '[data-chat-turn="4"][data-step-process]') return [groupRow]
+        return []
+      },
+    }
+    sandbox.document = {
+      querySelector: (selector) => (selector === '[data-conversation-scroll]' ? scroller : null),
+      querySelectorAll: () => [],
+      createTreeWalker (element) {
+        let done = false
+        return {
+          nextNode: () => (done || typeof element.__text !== 'string'
+            ? null
+            : ((done = true), { nodeValue: element.__text })),
+        }
+      },
+      createRange () {
+        return {
+          setStart (node, at) { this.node = node; this.start = at },
+          setEnd (node, at) { this.end = at },
+          getBoundingClientRect: () => ({ top: 200, bottom: 220, height: 20, width: 80, left: 0, right: 80 }),
+        }
+      },
+    }
+    const hit = { query: '流式', snippet: '…现在把这个闸接到 流式 里，真正发出前替换…', role: 'assistant' }
+    return { scroller, groupRow, wrongRow, targetParagraph, wrongParagraph, state, hit }
+  }
+
+  {
+    const collapsed = makeCollapsedTurnDom(false)
+    const picked = await test.locatePassage(collapsed.scroller, 4, collapsed.hit)
+    check(picked === collapsed.targetParagraph, '命中在折叠分组里：展开后落到那一段')
+    check(picked !== collapsed.wrongParagraph, '命中在折叠分组里：没有落到同轮可见的另一段')
+    check(collapsed.state.clicks === 1, '命中在折叠分组里：确实点开了过程分组')
+  }
+
+  {
+    const open = makeCollapsedTurnDom(true)
+    await test.locatePassage(open.scroller, 4, open.hit)
+    check(open.state.clicks === 0, '分组本来就展开时不去点它')
+  }
+
+  check(test.autoContinuePlan?.(0, true, false)?.autoContinue === true, '空页第 1 次自动续拉')
   check(test.autoContinuePlan?.(1, true, false)?.autoContinue === true, '空页第 2 次自动续拉')
   const pausedPlan = test.autoContinuePlan?.(2, true, false)
   check(pausedPlan?.autoContinue === false && pausedPlan?.paused === true, '空页第 3 次暂停自动续拉')
@@ -1902,6 +2209,242 @@ async function runClientChecks () {
     check(domSecond.rowNode.classList.added.includes('dsj-jump-flash'), '新目标重新加高亮')
   }
 
+  /* ---------------------------------- 落点精度：按命中文本对齐 + 漂移校准 */
+  section('Client 落点 · 命中文本精确对齐（假 DOM）')
+
+  check(typeof test.findMatchRange === 'function', 'client 暴露 findMatchRange')
+  check(typeof test.alignRange === 'function', 'client 暴露 alignRange')
+  check(typeof test.revealRow === 'function', 'client 暴露 revealRow')
+
+  // 目标文本停在视口上方 38% 处（锚点），整块居中不再参与。
+  const ANCHOR_TOP = 500 * 0.38 - 20 / 2
+
+  if (typeof test.jumpToTurn === 'function' && typeof test.findMatchRange === 'function') {
+    /** 一次跳转：段落里一个文本节点，Range 的几何在首次测量后「漂」60px。 */
+    function makePreciseDom () {
+      const rowNode = {
+        innerText: '前言 这里有搜索词 后缀',
+        scrollCalls: 0,
+        getAttribute: () => null,
+        hasAttribute: () => false,
+        getClientRects: () => [{ width: 100, height: 20 }],
+        getBoundingClientRect: () => ({ top: 100, bottom: 120, left: 0, right: 100 }),
+        scrollIntoView () { this.scrollCalls += 1 },
+        classList: { added: [], removed: [], add (n) { this.added.push(n) }, remove (n) { this.removed.push(n) } },
+      }
+      const paragraph = {
+        innerText: '前言 这里有搜索词 后缀',
+        scrollCalls: 0,
+        getAttribute: () => null,
+        hasAttribute: () => false,
+        getClientRects: () => [{ width: 100, height: 20 }],
+        getBoundingClientRect: () => ({ top: 100, bottom: 120, left: 0, right: 100 }),
+        scrollIntoView () { this.scrollCalls += 1 },
+        classList: { added: [], removed: [], add (n) { this.added.push(n) }, remove (n) { this.removed.push(n) } },
+      }
+      rowNode.querySelectorAll = () => [paragraph]
+
+      const scroller = {
+        scrollHeight: 2600,
+        clientHeight: 500,
+        _scrollTop: 0,
+        scrollWrites: 0,
+        get scrollTop () { return this._scrollTop },
+        set scrollTop (value) { this._scrollTop = value; this.scrollWrites += 1 },
+        getBoundingClientRect: () => ({ top: 0, bottom: 500, height: 500, width: 800, left: 0, right: 800 }),
+        querySelectorAll: (selector) => (selector === '[data-chat-turn="3"]' ? [rowNode] : []),
+        closest: () => ({ getAttribute: () => 'session-1' }),
+      }
+
+      // 命中点上移 60px 之前 / 之后：模拟懒加载把上方内容撑高。
+      const state = { physical: 900, reads: 0 }
+      const textNode = { nodeValue: '前言 这里有搜索词 后缀' }
+      const fakeDocument = {
+        querySelector: (selector) => (selector === '[data-conversation-scroll]' ? scroller : null),
+        querySelectorAll: () => [],
+        createTreeWalker: () => {
+          let done = false
+          return { nextNode: () => (done ? null : ((done = true), textNode)) }
+        },
+        createRange: () => ({
+          setStart () {},
+          setEnd () {},
+          getBoundingClientRect () {
+            state.reads += 1
+            const physical = state.reads > 1 ? state.physical - 60 : state.physical
+            const top = physical - scroller.scrollTop
+            return { top, bottom: top + 20, height: 20, width: 120, left: 0, right: 120 }
+          },
+        }),
+      }
+      return { document: fakeDocument, scroller, rowNode, paragraph, state }
+    }
+
+    const precise = makePreciseDom()
+    sandbox.document = precise.document
+    // 命中句高亮走 CSS Custom Highlight API：这里给一个假的登记表。
+    const highlightRegistry = new Map()
+    sandbox.CSS = { highlights: highlightRegistry }
+    sandbox.Highlight = class { constructor (range) { this.range = range } }
+    const preciseOk = await jump(3, {
+      sessionId: 'session-1', initialDelayMs: 0, hit: { query: '搜索词' },
+    })
+    check(preciseOk === true, '命中文本：跳转成功')
+    check(highlightRegistry.has('dsj-match'), '命中文本：命中句被登记为文字高亮')
+    check(precise.paragraph.scrollCalls === 0, '命中文本：不再用整块 scrollIntoView')
+    check(precise.scroller.scrollWrites >= 2, '命中文本：滚动落点被校准过（漂移后重算）')
+    const landed = precise.state.physical - 60 - precise.scroller.scrollTop
+    check(
+      Math.abs(landed - ANCHOR_TOP) <= 2,
+      `命中文本：最终停在视口上方约 38%（实测 ${Math.round(landed)}px，锚点 ${Math.round(ANCHOR_TOP)}px）`,
+    )
+    check(
+      precise.paragraph.classList.added.includes('dsj-jump-flash') ||
+        precise.rowNode.classList.added.includes('dsj-jump-flash'),
+      '命中文本：落点仍然加高亮',
+    )
+    delete sandbox.CSS
+    delete sandbox.Highlight
+
+    // 拿不到文本范围时（换行 / 全半角差异、折叠内容、环境没有 TreeWalker）退回整块居中。
+    sandbox.document = { querySelector: () => null, querySelectorAll: () => [] }
+    const fallbackRow = {
+      scrollCalls: 0,
+      getBoundingClientRect: () => ({ top: 100, bottom: 120, left: 0, right: 100 }),
+      scrollIntoView () { this.scrollCalls += 1 },
+    }
+    const fallbackScroller = { getBoundingClientRect: () => ({ top: 0, bottom: 500 }) }
+    await test.revealRow(fallbackRow, fallbackScroller, { needle: '搜索词' })
+    check(fallbackRow.scrollCalls === 1, '拿不到文本范围：退回整块居中（只滚一次）')
+    check(test.findMatchRange(fallbackRow, '') === null, '空命中词不产生文本范围')
+  }
+
+  /* --------------------------- 命中句文字高亮：CSS Custom Highlight API */
+  section('Client 落点 · 命中句文字高亮（CSS Custom Highlight API）')
+
+  check(typeof test.markMatched === 'function', 'client 暴露 markMatched')
+  check(typeof test.clearMatched === 'function', 'client 暴露 clearMatched')
+  check(test.highlightName === 'dsj-match', '高亮名固定为 dsj-match（与 ::highlight 规则对应）')
+
+  {
+    const registry = new Map()
+    sandbox.CSS = { highlights: registry }
+    sandbox.Highlight = class { constructor (range) { this.range = range } }
+    const fakeRange = { getBoundingClientRect: () => ({ top: 1, bottom: 2, height: 1, width: 1 }) }
+
+    check(test.markMatched(fakeRange) === true, '支持高亮 API：登记命中范围')
+    check(registry.size === 1 && registry.get('dsj-match') instanceof sandbox.Highlight, '登记的是 Highlight 实例')
+    check(registry.get('dsj-match').range === fakeRange, 'Highlight 里装的是命中的那个 Range')
+    check(test.markMatched(null) === false, '没有 Range 时不登记')
+
+    test.clearMatched()
+    check(registry.size === 0, '撤掉后登记表为空')
+    test.clearMatched()
+    check(registry.size === 0, '重复撤掉不出错')
+
+    // 不支持的环境（老 Chromium / 沙箱）：静默跳过，不能把跳转搞崩。
+    sandbox.CSS = { highlights: undefined }
+    check(test.markMatched(fakeRange) === false, '不支持高亮 API：静默跳过')
+    delete sandbox.CSS
+    delete sandbox.Highlight
+    check(test.markMatched(fakeRange) === false && test.clearMatched() === undefined, '没有 CSS 全局时也不抛错')
+  }
+
+  /* ---------------------- 落点确认时长（闪动 / 高亮） ---------------------- */
+  section('Client 落点 · 确认时长与「没跳到」提示')
+
+  check(test.highlightMs === 15000, '默认确认时长 15 秒（2 秒 → 6 秒 → 15 秒）')
+  check(test.highlightMaxBonusMs === 10000, '慢跳转最多再加 10 秒（上限 25 秒）')
+  check(test.noticeDelayMs === 350, '「正在定位」提示延迟 350ms 才出现（避免每次点击都闪一下）')
+  const holdNow = Date.now()
+  check(test.highlightHoldFor?.(holdNow) === 15000, '刚点开就到位：确认 15 秒')
+  check(
+    test.highlightHoldFor?.(holdNow - 5000) === 19000,
+    '跳了 5 秒才到位：确认时长跟着延长到 19 秒',
+  )
+  check(test.highlightHoldFor?.(holdNow - 60000) === 25000, '再慢也只延长 10 秒封顶（25 秒）')
+
+  // 落点没进视口（被宿主的滚动覆盖 / 根本没滚进去）：如实返回 false，上层据此提示「没跳到」。
+  sandbox.document = { querySelector: () => null, querySelectorAll: () => [] }
+  const offscreenRow = {
+    scrollCalls: 0,
+    getBoundingClientRect: () => ({ top: 900, bottom: 920, left: 0, right: 100 }),
+    scrollIntoView () { this.scrollCalls += 1 },
+  }
+  check(
+    await test.revealRow(offscreenRow, { getBoundingClientRect: () => ({ top: 0, bottom: 500, height: 500 }) }, { needle: '搜不到' }) === false,
+    '落点没进视口时如实返回 false（不再假装成功）',
+  )
+  check(offscreenRow.scrollCalls === 2, '落点没进视口时仍然试了两次滚动')
+
+  // —— watchdog：宿主重渲染会把节点换掉，高亮不能因此提前消失 ——
+  check(typeof test.flashTick === 'function' && typeof test.stopFlash === 'function', 'client 暴露 flashTick / stopFlash')
+  {
+    const needle = '搜索词'
+    const snippet = '…前言 搜索词 后缀…'
+    const newParagraph = {
+      __text: '前言 搜索词 后缀',
+      innerText: '前言 搜索词 后缀',
+      getAttribute: () => null,
+      getClientRects: () => [{ width: 100, height: 20 }],
+      getBoundingClientRect: () => ({ top: 100, bottom: 120, height: 20, width: 300, left: 0, right: 300 }),
+      scrollIntoView () {},
+      classList: { added: [], removed: [], add (n) { this.added.push(n) }, remove (n) { this.removed.push(n) } },
+    }
+    const newRow = {
+      innerText: newParagraph.innerText,
+      hasAttribute: () => false,
+      getAttribute: (name) => (name === 'data-chat-flow-kind' ? 'assistant' : null),
+      getClientRects: () => [{ width: 100, height: 20 }],
+      querySelectorAll: () => [newParagraph],
+    }
+    const scroller = { querySelectorAll: (selector) => (selector === '[data-chat-turn="4"]' ? [newRow] : []) }
+    sandbox.document = {
+      querySelector: (selector) => (selector === '[data-conversation-scroll]' ? scroller : null),
+      querySelectorAll: () => [],
+      createTreeWalker (element) {
+        let done = false
+        return {
+          nextNode: () => (done || typeof element.__text !== 'string'
+            ? null
+            : ((done = true), { nodeValue: element.__text })),
+        }
+      },
+      createRange () {
+        return {
+          setStart () {},
+          setEnd () {},
+          getBoundingClientRect: () => ({ top: 100, bottom: 120, height: 20, width: 80, left: 0, right: 80 }),
+        }
+      },
+    }
+    const detached = {
+      isConnected: false,
+      classList: { added: [], removed: [], add (n) { this.added.push(n) }, remove (n) { this.removed.push(n) } },
+    }
+    test.flash(detached, {
+      holdMs: 5000, needle, snippet, turn: 4,
+      hit: { query: needle, snippet, role: 'assistant' },
+    })
+    check(detached.classList.added.includes('dsj-jump-flash'), 'flash 先给当时的节点加高亮')
+    test.flashTick()
+    check(
+      newParagraph.classList.added.includes('dsj-jump-flash'),
+      '节点被宿主重渲染换掉后，watchdog 把高亮挂回新节点',
+    )
+    test.stopFlash()
+    check(newParagraph.classList.removed.includes('dsj-jump-flash'), 'stopFlash 收掉高亮')
+
+    const aliveRow = {
+      isConnected: true,
+      classList: { added: [], removed: [], add (n) { this.added.push(n) }, remove (n) { this.removed.push(n) } },
+    }
+    test.flash(aliveRow, { holdMs: 10 })
+    await delay(40)
+    test.flashTick()
+    check(aliveRow.classList.removed.includes('dsj-jump-flash'), '到了时长上限后 watchdog 收掉高亮')
+  }
+
   /* --------------------------------------------------- 轮次轨道（快路径） */
   section('Client 跳转 · 轮次轨道快路径（假 DOM）')
 
@@ -1958,6 +2501,9 @@ async function runClientChecks () {
       buttons.push({
         hasDataIndex,
         parentElement: null,
+        // 真实刻度有 offsetTop，用来反推刻度间距；noOffset 模拟拿不到几何的环境。
+        offsetTop: settings.noOffset === true ? undefined : (turn - 1 + indexShift) * tickPx,
+        closest: (selector) => (selector === '[data-conversation-session]' ? root : null),
         getAttribute (name) {
           if (name === 'data-index') return hasDataIndex ? String(turn - 1 + indexShift) : null
           if (name === 'aria-label') {
@@ -2147,15 +2693,89 @@ async function runClientChecks () {
   check(fallback.conv.scrollWrites >= 1, '回退后慢路径把 scrollTop 归零触发分页')
   check(jumpDoneLogs(9).at(-1)?.[1]?.mode === 'scroll', '回退成功日志 mode=scroll')
 
-  // 2f) 估算位置偏早（实际刻度 20px）：靠方向推断 + ±200px 微调找到刻度
+  // 2f) 实测刻度间距：轨道间距 20px 时按实测值估算，一次滚动就点中
   const coarse = makeRailDom({ turn: 21, totalTurns: 80, present: true, loadOnClick: true, tickPx: 20 })
   sandbox.document = coarse.document
   check(
     await test.clickTurnRail(21, { railSettleMs: 0, railRetryMs: 0 }) === true,
-    '估算位置偏早时按方向微调 ±200px 找到刻度',
+    '实测刻度间距：间距 20px 时直接估算到位',
   )
-  check(coarse.rail.scrollWrites.length >= 2, '微调时确实改了轨道的 scrollTop')
+  check(coarse.rail.scrollWrites.length === 1, '实测刻度间距：只滚动一次就点中')
   check(coarse.clickedTurns.join(',') === '21', '微调后点中的是第 21 轮')
+
+  // 2g) 拿不到 offsetTop 时退回 10px 估算，靠方向推断 + ±200px 微调兜底
+  const blindRail = makeRailDom({
+    turn: 21, totalTurns: 80, present: true, loadOnClick: true, tickPx: 20, noOffset: true,
+  })
+  sandbox.document = blindRail.document
+  check(
+    await test.clickTurnRail(21, { railSettleMs: 0, railRetryMs: 0 }) === true,
+    '拿不到刻度几何：靠方向推断 + ±200px 微调仍能找到',
+  )
+  check(blindRail.rail.scrollWrites.length >= 2, '微调时确实改了轨道的 scrollTop')
+  check(blindRail.clickedTurns.join(',') === '21', '微调后点中的是第 21 轮')
+
+  // 2h) 长会话：200 轮、轨道被压缩到 2px 一格，估算仍要落在目标附近
+  const longRail = makeRailDom({
+    turn: 180, totalTurns: 200, tickPx: 2, windowSize: 150, present: false, loadOnClick: true,
+  })
+  sandbox.document = longRail.document
+  const longOk = await jump(180, {
+    sessionId: 'session-1', initialDelayMs: 0, railIntervalMs: 5, railSettleMs: 0, railRetryMs: 0,
+  })
+  check(longOk === true, '长会话（200 轮 / 2px 一格）：轨道快路径仍能跳到第 180 轮')
+  check(longRail.clickedTurns.join(',') === '180', '长会话：点中的是第 180 轮刻度')
+  check(longRail.rail.scrollWrites.length <= 2, '长会话：按实测间距估算，不需要来回微调')
+
+  // 2i) 旧会话的轨道还挂着时不点它（否则「打开了会话却没跳到对应轮」）
+  const otherRail = makeRailDom({ turn: 7, totalTurns: 40, present: true, sessionId: 'session-other' })
+  sandbox.document = otherRail.document
+  check(
+    await test.clickTurnRail(7, { sessionId: 'session-1', railSettleMs: 0, railRetryMs: 0 }) === false,
+    '轨道属于其它会话：clickTurnRail 不点、返回 false',
+  )
+  check(otherRail.clickedTurns.length === 0, '轨道属于其它会话：一次点击都没发生')
+
+  // 2j) 轨道点过、轮次其实到了，只是正文里认不到原词：停在那一轮，不回退慢路径
+  const landed = makeRailDom({ turn: 9, present: false, loadOnClick: true })
+  sandbox.document = landed.document
+  const landedOk = await jump(9, {
+    sessionId: 'session-1', initialDelayMs: 0, hit: { query: '这一轮里没有的词' },
+    railTimeoutMs: 30, railIntervalMs: 5, railSettleMs: 0, railRetryMs: 0,
+  })
+    check(landedOk === false, '认不到原词：如实报告失败（面板给重试）')
+    check(landed.clickedTurns.join(',') === '9', '认不到原词：仍然点了第 9 轮刻度')
+    check(landed.conv.scrollWrites === 0, '认不到原词：没有退回慢路径把 scrollTop 拽回顶部')
+    check(test.lastJumpFailure().includes('已到第 9 轮'), '认不到原词：失败原因说明「已到该轮」')
+    check(test.lastJumpPartial?.() === true, '认不到原词：标记为「到了但没对上一句」（提示文案据此区分）')
+    check(landed.row.classList.added.includes('dsj-jump-flash'), '认不到原词：仍然定位并高亮那一轮')
+
+  /* --------------------- 打开会话后等会话真的切过来（长会话） */
+  section('Client 跳转 · 等目标会话挂载')
+
+  check(typeof test.waitForTargetSession === 'function', 'client 暴露 waitForTargetSession')
+
+  {
+    let polls = 0
+    const switching = {
+      closest: () => ({ getAttribute: () => (polls++ >= 2 ? 'session-1' : 'session-old') }),
+    }
+    sandbox.document = { querySelector: (s) => (s === '[data-conversation-scroll]' ? switching : null) }
+    check(await test.waitForTargetSession('session-1', 0, 500) === true, '会话切换完成后才返回（不抢跑）')
+
+    sandbox.document = {
+      querySelector: (s) => (s === '[data-conversation-scroll]'
+        ? { closest: () => ({ getAttribute: () => 'session-old' }) }
+        : null),
+    }
+    check(
+      await test.waitForTargetSession('session-1', 0, 130) === false,
+      '会话始终没切过来：超时返回 false（调用方继续尝试）',
+    )
+
+    sandbox.document = { querySelector: () => null }
+    check(await test.waitForTargetSession('', 0, 500) === true, '不知道目标会话时按旧行为直接开始')
+  }
 
   // —— 3) 失败原因写进 jumpStore 的 message（面板提示用） ——
   section('Client 跳转失败原因（面板提示）')
@@ -2246,6 +2866,29 @@ async function runClientChecks () {
       .filter((child) => child?.type === 'element' && child.args?.[0] === 'button')
       .map((child) => child.args[2] ?? '')
     check(labels.includes('重试') && labels.includes('关闭'), '失败提示含重试/关闭')
+    const failedText = children
+      .filter((child) => child?.type === 'element' && typeof child.args?.[1]?.className === 'string')
+      .map((child) => String(child.args?.[2] ?? ''))
+      .join(' ')
+    check(failedText.startsWith('没跳到第 3 轮'), '失败提示明确写「没跳到第 N 轮」')
+    check(
+      failedElement.args?.[1]?.['data-kind'] === 'failed',
+      '失败提示标记为 failed（红框）',
+    )
+
+    // 到了那一轮但没对上一句：文案换成「已到…但没停到那一句」，颜色换成 partial。
+    store.set({
+      status: 'failed', sessionId: 's-1', turn: 3, retries: 0, partial: true,
+      message: '已到第 3 轮，但可见正文中未找到原词。',
+    })
+    const partialElement = test.JumpNotice({ onRetry: () => {}, onDismiss: () => {} })
+    const partialText = (Array.isArray(partialElement?.args) ? partialElement.args.slice(2) : [])
+      .filter((child) => child?.type === 'element' && typeof child.args?.[1]?.className === 'string')
+      .map((child) => String(child.args?.[2] ?? ''))
+      .join(' ')
+    check(partialText.startsWith('已到第 3 轮，但没停到那一句'), '未对上一句时提示「已到…但没停到那一句」')
+    check(partialElement?.args?.[1]?.['data-kind'] === 'partial', '未对上一句时标记为 partial（黄框）')
+
     store.set({ status: 'idle', sessionId: '', turn: 0, message: '', retries: 0 })
     check(test.JumpNotice({ onRetry: () => {}, onDismiss: () => {} }) === null, '非失败状态不渲染提示')
   }
@@ -2274,13 +2917,13 @@ async function main () {
   section('Package')
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
   check(pkg.name === 'dsh-search-jump', 'package name = dsh-search-jump')
-  check(pkg.version === '0.7.5', 'package version = 0.7.0')
+  check(pkg.version === '0.7.6', 'package version = 0.7.6')
   check(pkg.type === 'module', 'package type = module')
   check(pkg.license === 'MIT', 'package license = MIT')
   check(pkg.main === './lib/index.js', 'package main 指向 lib/index.js')
   check(pkg.exports?.['.']?.default === './lib/index.js', 'exports[.] 指向 host 入口')
   check(pkg.exports?.['./client']?.default === './client.js', 'exports[./client] 指向 client.js')
-  check(pkg.engines?.dsh === '>=0.2.2-rc.1 <0.3.0-0', 'engines.dsh 正确')
+  check(pkg.engines?.dsh === '>=0.2.2-rc.1 <0.4.0-0', 'engines.dsh 正确')
   check(pkg.engines?.node === '>=22', 'engines.node 正确')
   check(pkg.dsh?.bundle?.patch === './cordis.patch.yml', 'dsh.bundle.patch 正确')
   check(pkg.dsh?.client?.platform === 'web', 'dsh.client.platform = web')

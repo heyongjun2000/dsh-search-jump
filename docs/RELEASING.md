@@ -63,7 +63,7 @@ curl.exe https://registry.npmmirror.com/dsh-search-jump
   "version": "0.7.6",
   "publishTimestamp": 1796210144,
   "source": { "type": "npm" },
-  "engines": { "dsh": ">=0.2.2-rc.1 <0.3.0-0" }
+  "engines": { "dsh": ">=0.2.2-rc.1 <0.4.0-0" }
 }
 ```
 
@@ -131,4 +131,4 @@ https://gcore.jsdelivr.net/gh/heyongjun2000/dsh-search-jump@<commit>/market/inde
 ## 8. 版本兼容范围
 
 `package.json` 的 `engines.dsh` 决定 DSH 插件管理器是否允许安装。
-当前为 `>=0.2.2-rc.1 <0.3.0-0`；DSH 大版本升级后需要放宽上限并重发，否则用户会被判不兼容。
+当前为 `>=0.2.2-rc.1 <0.4.0-0`（0.7.6 起放宽到 0.3.x）；DSH 大版本升级后需要放宽上限并重发，否则用户会被判不兼容。
