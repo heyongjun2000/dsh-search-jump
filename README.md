@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/heyongjun2000/dsh-search-jump/actions/workflows/ci.yml/badge.svg)](https://github.com/heyongjun2000/dsh-search-jump/actions/workflows/ci.yml)
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![version](https://img.shields.io/badge/version-0.7.5-blue.svg)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.7.6-blue.svg)](CHANGELOG.md)
 
 > **新中智能软件** · 新中互联网科技团队（新中互科） · 新中信息技术 业务线
 
@@ -146,13 +146,25 @@ npm i -g dsh-search-jump --registry=https://registry.npmmirror.com
 点击对话命中后，`jumpToTurn` 按「快路径 → 慢路径」两级执行：
 
 1. **快路径（优先走轮次轨道）**：打开会话后先找会话右侧的**轮次轨道**（TurnNavigator）刻度，直接 `click()` 目标轮对应的按钮——这是 Chat 自己的入口，会**一次性加载并定位**到该轮，不用从顶部逐页翻。
-   - 刻度是 `<button data-index={index} aria-label="跳转到第 N 轮 | 加载并跳转到第 N 轮">`；轨道是虚拟列表（只挂载可见刻度），所以先按 `(turn-1) × 10px` 估算位置滚过去，再在挂载出来的刻度里找；
+   - **先等目标会话真的挂上**（轮询 `[data-conversation-session]`，最多 2.5s）：轮数多的会话首屏慢，早点点轨道会点在**旧会话**的刻度上；
+   - 刻度是 `<button data-index={index} aria-label="跳转到第 N 轮 | 加载并跳转到第 N 轮">`；轨道是虚拟列表（只挂载可见刻度），所以先估算位置滚过去，再在挂载出来的刻度里找；
+   - 估算用的是**实测刻度间距**（由已挂载刻度的 `offsetTop` 差 / `data-index` 差算出），长会话里轨道被压缩到 2px 一格也能一次到位；拿不到几何时退回 `10px/格` + `±200px` 微调；
    - 优先用 `data-index`（并用 `aria-label` 反推出的偏移量校正版本差异），其次用 `aria-label` 匹配「第 N 轮」/「turn N」；
    - 估算偏了会按已挂载刻度的方向 ±200px 微调，最多 6 次；
-   - 点中后以 100ms 间隔轮询最多 3s，等 `[data-chat-turn="N"]` 出现。
-2. **慢路径（自动回退）**：轨道没渲染、刻度点不到，或点击后 3s 内目标轮仍未出现时，退回 v0.5 的「`scrollTop = 0` 触发历史分页 + 轮询」逐页回溯（总超时 12s，间隔 250ms/400ms）；快路径失败**不会**直接判跳转失败。
+   - 点中后以 100ms 间隔轮询最多 3s，等 `[data-chat-turn="N"]` 出现；点的是「加载并跳转到第 N 轮」时再给这一轮 **1.2s** 加载时间，**它一出现就停在那一轮**，不回退（回退会把 `scrollTop` 拽回顶部，等于撤销跳转）。
+2. **慢路径（自动回退）**：轨道没渲染、刻度点不到，或点击后目标轮在（3s + 1.2s）内仍未出现时，退回 v0.5 的「`scrollTop = 0` 触发历史分页 + 轮询」逐页回溯（总超时 12s，间隔 250ms/400s，每 2 次点一次「加载更早」）；快路径失败**不会**直接判跳转失败。
 
-失败时面板横幅会写清卡在哪一步：`未找到轮次轨道`、`轨道点击后 3s 内目标轮未出现`、`翻到底仍未找到第 N 轮`；点「重试」会重新打开会话再跳一次。
+### 落点对齐（跳到哪里算「到了」）
+
+找到目标轮只是第一步，真正停在哪一句还做了这些：
+
+1. **按命中文本对齐**：用 `Range` 拿到命中那一段文字的几何，把**它**滚到视口上方约 **38%** 处（不是把整段居中），并只写会话容器的 `scrollTop`（不用 `scrollIntoView`，免得顺带滚动页面）；
+2. **等布局稳定**：连续两次测量位移 ≤ 2px 才算到位（最多 900ms），期间宿主的懒加载 / 图片 / 代码高亮把高度撑开也不会把落点顶偏，稳定后再校准一次；
+3. **同一处消歧**：同一段里同一个词出现多次、或同一轮多段都含它时，用**命中片段的前后文**当指纹挑吻合度最高的那一处；同一轮有多条 assistant 消息时取吻合度最高的那条（不是 DOM 里第一条）；目标轮上下文**完全对不上**时，才去前后各 2 轮里找明显更吻合的位置；
+4. **折叠内容**：命中落在「已完成，用时 …」的折叠过程分组里（`data-chat-turn` + `data-step-process` + `aria-expanded="false"`，或 `button[data-turn-process]`）时，先展开这一轮再找，展开后更吻合才换落点；
+5. **确认**：整段闪烁 5 个脉冲（约 8s）+ 蓝色描边，命中句用 CSS Custom Highlight API 单独上色，默认留 **15 秒**、跳得慢最多 **25 秒**；期间 watchdog 每 600ms 校验一次，宿主重渲染换掉节点会把高亮重新挂回。
+
+失败时底栏提示会写清楚：`没跳到第 N 轮：<原因>`（含 `未找到轮次轨道`、`轨道点击后 Ns 内目标轮未出现`、`翻到底仍未找到第 N 轮`、`打不开这个会话`），或 `已到第 N 轮，但没停到那一句：<原因>`（认不到原词 / 页面没滚动过去）；跳转超过 350ms 未结束会先显示 `正在定位：第 N 轮…`。提示带「重试 / 关闭」，重试会重新打开会话再跳一次。
 
 ### 排障：`window.__DSJ_DEBUG__`
 
@@ -381,6 +393,7 @@ Host 只注册**同源 GET**，客户端从渲染进程 `fetch` 相对路径（�
 - **标题范围**：时间序下按扫描窗口批量 `readTitleSnapshots` 做包含匹配，不查 FTS；每个会话最多 1 条命中。
 - **标题/轮次**：标题与 `turn/start` 序列各缓存 5 分钟；组内命中补 `turn` 后按既定顺序输出。
 - **无限滚动**：客户端在结果底部放 sentinel，`IntersectionObserver` 的 `root` 是面板自己的滚动容器；新页按 `sessionId` 合并到已有组、命中去重、只追加不重排。
+- **去重口径**：按「**可见位置**」= 会话 + 轮次 + 角色 + 归一化命中片段去重（首屏、flat 追加、分组跨页三处都做）。同一可见位置可能对应多个事件（编辑/重写后的新旧投影、重复索引），只按 `eventSeq` 去重会留下看起来一模一样的行。去重**只在同一个会话内**生效：同一对话的不同版本分支各自保留、各自成组；没有片段可比（或会话身份缺失）时不合并。
 - **取消**：`AbortController` tracker 在新搜索/换 scope/清空/卸载时 abort 旧请求；过期响应按 `seq` 丢弃。
 - **零构建**：`client.js` 是 `__ModuleLoader__.load({ id, factory(require) {...} })` 外壳，React 走 `require('react')`。
 
@@ -395,8 +408,8 @@ Host 只注册**同源 GET**，客户端从渲染进程 `fetch` 相对路径（�
 ## 已知限制 / 待实测
 
 1. **DOM 契约依赖 DSH 版本**：`[data-chat-turn]`、`[data-conversation-scroll]`、`[data-conversation-session]`，以及轨道刻度的 `button[data-index]` + `aria-label` 都是 DSH 的渲染实现细节（0.2.2-rc.5 与 0.3.0-rc.1 均已在 `scripts/check-dsh-contract.mjs` 里核对通过）；升级后若改名，快路径会失效（随后自动回退慢路径，最坏情况是跳转失败）。
-2. **`data-index` 是否等于 `turn - 1` 需实测**：官方源码里它是轨道 `items` 的下标，插件用 aria-label 反推偏移量做兜底，但真实 DOM 上还没验证过；若某版本改用别的下标口径，`rail: 点中刻度` 日志会显示 `confirmed: false`，需要按实测调整。
-3. **轨道是虚拟列表**：窗口太窄、轨道未渲染或刻度间距不是 ~10px 时，估算 + ±200px 微调可能找不到目标刻度；此时快路径返回 false，退回慢路径（正确性不受影响，只是变慢）。
+2. **`data-index` 与轮次的对应**：官方源码里它是轨道 `items` 的下标（通常 `turn - 1`），插件用 `aria-label` 反推偏移量校正在 0.2.2-rc.5 / 0.3.0-rc.1 上都点得准，但仍保留「文案与下标冲突就不点」的保护；若某版本换了口径，`rail: 点中刻度` 日志会显示 `confirmed: false`。
+3. **轨道是虚拟列表**：窗口太窄、轨道未渲染时，实测间距估算 + `±200px` 微调仍可能找不到目标刻度；此时快路径返回 false，退回慢路径（正确性不受影响，只是变慢）。
 4. **分页是快照式的**：flat 状态绑定首次请求时的会话列表（5 分钟 TTL）；cursor 不绑定会话列表代数，新会话/新活动插到已发出区间之前会被跳过，重新搜索即可。已扫描会话的修订变化会触发整份重建。
 5. **单会话命中上限 500 条**：超过时该组标记 `hitTruncated`，只返回时间序前 500 条（避免一次请求把超大历史整份拉进内存）。正常会话远达不到这个量级。
 6. **`updatedAt` 依赖投影服务**：live 读 `sessionProjections`，冷会话读 `sessionProjectionCache`；两者都不可用时退回 `header.createdAt`，时间序会退化为创建时间序。
@@ -408,7 +421,10 @@ Host 只注册**同源 GET**，客户端从渲染进程 `fetch` 相对路径（�
 12. **跨站围栏不是用户授权**：`rejectCrossSite` 只拒绝 `Sec-Fetch-Site: cross-site` 与 Origin/Host 不一致；同用户的其他本机进程仍可访问 loopback 路由。
 13. **UI 文案仍是内置中文**：`locale/*.json` 已补齐 `meta` 与 `ui` 中英词条，但客户端尚未接入 `locale` 服务。
 14. **未提供插件图标**：`plugin_manager` 使用默认 artwork。
-15. **v0.7 尚未在真实宿主实测**：v0.2 已实测；本版的轨道快路径（尤其 `data-index` 口径、虚拟列表刻度定位、点击后 3s 内是否出现 `[data-chat-turn]`）需要在桌面端复验；flat 的安全水位依赖「事件 `time` ≤ 会话 `updatedAt`」，真实投影口径、懒扫描首批延迟与空页续拉也需真机复验。
+15. **已在真实宿主验证，但仍受宿主实现影响**：0.7.6 在桌面端 DSH 0.3.0-rc.1 上跑过轨道快路径、慢路径、折叠内容展开、长会话（上百轮）与 6 组真实跳转问题；仍依赖上面列出的 DOM 契约，宿主改渲染时先跑 `scripts/check-dsh-contract.mjs`。
+16. **自动展开会改你的界面状态**：命中在折叠的过程分组里时，插件会替你点开那一轮的分组（否则那一段永远不可见）。`对话` 范围已经排除了中间步骤，只有 `全部 + 工具` 才会遇到这种情况。
+17. **`对话` 范围以「每轮最终回答」为准**：live 会话进行中，最后一个 step 的 `assistant/message` 会被当成最终回答；后续 step 出现后，某条命中可能从 `对话` 结果里消失（`全部 + 工具` 里仍在）。
+18. **`对话` 范围的判定依赖轮次边界**：老日志若没有 `turn/start` 事件，插件不做「最终回答」过滤（避免把整轮的命中全删掉）。
 
 ## Roadmap
 
@@ -428,7 +444,7 @@ node scripts/prepack-check.mjs
 node scripts/check-dsh-contract.mjs   # 需要本机装有 DSH，否则自动跳过
 ```
 
-当前结果：`check.mjs` **344 项通过，0 项失败**；`prepack-check.mjs` **全部检查通过**（纯本地假 ctx / 假 DOM，无网络、无真实 DSH）。
+当前结果：`check.mjs` **528 项通过，0 项失败**；`prepack-check.mjs` **全部检查通过**；`check-dsh-contract.mjs` **7/7**（纯本地假 ctx / 假 DOM / 假虚轨道，无网络；契约检查需要本机装 DSH，没装会自动跳过）。
 
 ### DSH 契约检查
 

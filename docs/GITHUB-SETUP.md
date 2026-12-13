@@ -36,17 +36,26 @@ cordis
 
 - 保护 `main`：要求 PR、要求 CI 通过（`.github/workflows/ci.yml` 已有 4 个检查）
 
-## 6. 首个 Release
+## 6. Release
 
-- Tag：`v0.7.4`
-- 标题：`v0.7.4 — 网页版级搜索 + 精确跳转`
+- Tag：`v0.7.6`（当前最新；历史 tag 依次为 `v0.7.5`、`v0.7.4`）
+- 标题：`v0.7.6 — 适配 DSH 0.3.0-rc.1，跳转落点/去重/范围/highlight 修正`
 - 正文直接粘 `CHANGELOG.md` 里对应小节的条目
 
-## 7. 发布到 npm（可选）
+## 7. 发布到 npm
+
+必须先有**能发布的凭据**（账号开了发版 2FA 时，普通网页登录令牌不行）：
 
 ```powershell
-npm publish --access public
+# 方式一：Granular token（勾 Bypass 2FA + Read and write）
+npm publish --access public --registry=https://registry.npmjs.org `
+  "--//registry.npmjs.org/:_authToken=<令牌>"
+
+# 方式二：已登录且允许直接发布时
+npm publish --access public --registry=https://registry.npmjs.org
 ```
+
+完整流程（含索引、CDN 刷新、报错对照）见 [RELEASING.md](RELEASING.md)。
 
 包名 `dsh-search-jump` 若被占用，改 `package.json` 的 `name`（例如加团队前缀 `@xzhk/dsh-search-jump`，需先在 npm 建 scope）后再发。
 
