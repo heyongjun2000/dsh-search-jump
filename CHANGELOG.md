@@ -2,6 +2,18 @@
 
 本文件记录 dsh-search-jump 的对外变更。写法遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.7.7] - 2026-12-22
+
+### Fixed
+
+- **DSH 0.3.0-rc.4：冷会话的 `updatedAt` 退化为 `createdAt`**。`sessionProjectionCache.cachedSnapshot` 已在 rc.4 删除，`sessionProjections.snapshot` 也已标为弃用；原实现只读这两个旧接口，非 live 的会话全部读不到 `sessionListMetadata.lastPromptAt`，时间序会按创建时间而不是最后活动时间排列。
+  现在 live 会话优先走 `sessionProjections.getProjections(subject, ['sessionListMetadata'])`，冷会话走 `sessionProjections.getProjectionsFromCache(header, ['sessionListMetadata'])`；旧 `snapshot` / `cachedSnapshot` 只作为旧宿主兼容回退保留，`engines.dsh` 的支持范围不变。
+
+### Changed
+
+- **自检对齐 rc.4 的真实服务形状**：删掉测试替身里的 `cachedSnapshot`，新增 live 热读 / 冷会话零 I/O 读取 / 旧宿主回退的回归断言。`check.mjs` 从 528 项增至 **533 项通过，0 项失败**；`check-dsh-contract.mjs` 在 rc.4 上 **7/7**。
+- 这是兼容性维护版：rc.4 上完成了 Host 离线回归与 DOM 契约检查，**尚未做真实浏览器点击回归**；真实 UI 的完整验证基线仍是 0.7.6 的 DSH 0.3.0-rc.1。
+
 ## [0.7.6] - 2026-12-13
 
 ### Changed

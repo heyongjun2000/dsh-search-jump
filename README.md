@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/heyongjun2000/dsh-search-jump/actions/workflows/ci.yml/badge.svg)](https://github.com/heyongjun2000/dsh-search-jump/actions/workflows/ci.yml)
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![version](https://img.shields.io/badge/version-0.7.6-blue.svg)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.7.7-blue.svg)](CHANGELOG.md)
 
 > **新中智能软件** · 新中互联网科技团队（新中互科） · 新中信息技术 业务线
 
@@ -11,6 +11,12 @@
 网页版能搜到你在哪段对话里说过什么；这个插件不止能搜到，还**直接滚到那一轮、高亮那一句**。搜索范围还多出三类网页版搜不到的内容：折叠的工具调用、工具输出、以及归档会话（可选开关）。
 
 ![搜索跳转示意图：输入关键词 → 跨会话命中列表 → 自动滚到该轮并高亮](docs/demo.svg)
+
+## 当前版本与兼容性（0.7.7）
+
+- **2026-12-22：DSH 0.3.0-rc.4 兼容性维护。** rc.4 已删除 `sessionProjectionCache.cachedSnapshot`；0.7.7 把 live 会话改读 `sessionProjections.getProjections`，把冷会话改读 `getProjectionsFromCache`，修复历史会话的 `updatedAt` 退化为 `createdAt`、时间序与修订指纹失真。旧接口只保留作旧宿主兼容回退。
+- **验证范围**：在 DSH 0.3.0-rc.4 上，Host 离线自检 **533/533**、发布前检查、DOM 契约 **7/7** 均通过。0.7.7 尚未做真实浏览器点击回归；真实 UI 的完整验证基线仍是 0.7.6 在 DSH 0.3.0-rc.1 上的实测。详见 [CHANGELOG](CHANGELOG.md) 与 [已知限制](#已知限制--待实测)。
+- **获取 0.7.7**：本仓库 `main` 与 `v0.7.7` tag 已包含修复，可从 GitHub 源码或本地目录安装。**npm 已发布版本和本仓库的插件市场索引此时仍为 0.7.6**；完成 npm 发布与索引更新前，插件市场 / npm 安装拿到的是 0.7.6，不含本次 rc.4 投影修复。
 
 ## 和网页版比
 
@@ -52,7 +58,7 @@
 
 | 文件 | 作用 |
 |---|---|
-| [package.json](package.json) | 插件清单：`version 0.7.0`、`dsh.bundle.patch`、`dsh.client`、ESM 入口与 `engines` |
+| [package.json](package.json) | 插件清单：`version 0.7.7`、`dsh.bundle.patch`、`dsh.client`、ESM 入口与 `engines` |
 | [cordis.patch.yml](cordis.patch.yml) | bundle 层补丁：向 profile 插入 `id: search-jump` 一行 |
 | [lib/index.js](lib/index.js) | Host：`/search-jump/api/*`、命中级分页/cursor、单会话命中 LRU、相关度回归、scope/perSession、标题与轮次、跨站防护 |
 | [client.js](client.js) | 浏览器半边：侧栏行 + `main` 整页 + `shell.overlay` 失败提示；scope 切换、分组无限滚动、追加合并、跳转算法 |
@@ -67,6 +73,8 @@
 ## 安装
 
 ### 方式一：插件市场（推荐）
+
+> 注意：截至 2026-12-22，这里的市场索引与 npm 仍指向 0.7.6。要立即获得 0.7.7 的 DSH 0.3.0-rc.4 修复，请从 GitHub `main` / `v0.7.7` 的源码或本地目录安装；npm 与索引发布后再切回此方式。
 
 1. 打开 **插件** → 切到 **发现** 标签页
 2. 点 **添加索引源**，填入：
@@ -361,7 +369,7 @@ Host 只注册**同源 GET**，客户端从渲染进程 `fetch` 相对路径（�
 {
   "ok": true,
   "service": "dsh-search-jump",
-  "version": "0.7.0",
+  "version": "0.7.7",
   "sessionQuery": true,
   "scopes": ["dialog", "title", "all"],
   "sorts": ["time", "relevance"],
@@ -407,12 +415,12 @@ Host 只注册**同源 GET**，客户端从渲染进程 `fetch` 相对路径（�
 
 ## 已知限制 / 待实测
 
-1. **DOM 契约依赖 DSH 版本**：`[data-chat-turn]`、`[data-conversation-scroll]`、`[data-conversation-session]`，以及轨道刻度的 `button[data-index]` + `aria-label` 都是 DSH 的渲染实现细节（0.2.2-rc.5 与 0.3.0-rc.1 均已在 `scripts/check-dsh-contract.mjs` 里核对通过）；升级后若改名，快路径会失效（随后自动回退慢路径，最坏情况是跳转失败）。
+1. **DOM 契约依赖 DSH 版本**：`[data-chat-turn]`、`[data-conversation-scroll]`、`[data-conversation-session]`，以及轨道刻度的 `button[data-index]` + `aria-label` 都是 DSH 的渲染实现细节（0.2.2-rc.5、0.3.0-rc.1 与 0.3.0-rc.4 均已在 `scripts/check-dsh-contract.mjs` 里核对通过）；升级后若改名，快路径会失效（随后自动回退慢路径，最坏情况是跳转失败）。
 2. **`data-index` 与轮次的对应**：官方源码里它是轨道 `items` 的下标（通常 `turn - 1`），插件用 `aria-label` 反推偏移量校正在 0.2.2-rc.5 / 0.3.0-rc.1 上都点得准，但仍保留「文案与下标冲突就不点」的保护；若某版本换了口径，`rail: 点中刻度` 日志会显示 `confirmed: false`。
 3. **轨道是虚拟列表**：窗口太窄、轨道未渲染时，实测间距估算 + `±200px` 微调仍可能找不到目标刻度；此时快路径返回 false，退回慢路径（正确性不受影响，只是变慢）。
 4. **分页是快照式的**：flat 状态绑定首次请求时的会话列表（5 分钟 TTL）；cursor 不绑定会话列表代数，新会话/新活动插到已发出区间之前会被跳过，重新搜索即可。已扫描会话的修订变化会触发整份重建。
 5. **单会话命中上限 500 条**：超过时该组标记 `hitTruncated`，只返回时间序前 500 条（避免一次请求把超大历史整份拉进内存）。正常会话远达不到这个量级。
-6. **`updatedAt` 依赖投影服务**：live 读 `sessionProjections`，冷会话读 `sessionProjectionCache`；两者都不可用时退回 `header.createdAt`，时间序会退化为创建时间序。
+6. **`updatedAt` 依赖投影服务**：live 读 `sessionProjections.getProjections`，冷会话读 `sessionProjections.getProjectionsFromCache`（0.7.7 起）；旧宿主没有新接口时才回退到 `snapshot` / `sessionProjectionCache.cachedSnapshot`。都不可用时退回 `header.createdAt`，时间序会退化为创建时间序。
 7. **读全量命中列表的成本**：第一次碰到某个会话会把它的命中列表读到 500 条以内（后端 `limit` 上限 100，最多约 5 次 `searchEvents`）；LRU 命中后为 0 次。命中极多的会话首次加载会稍慢。
 8. **空页可能慢**：flat 的 `maxSessions`（默认 40）是**单请求扫描预算**；如果命中时间远早于会话 `updatedAt`，安全水位会把它们压后，可能连续几页只有很少/没有命中。客户端最多自动续拉 3 个空页，之后显示「继续搜索」按钮等用户手动继续；`hasMore` 始终为 `true` 直到真正扫完。
 9. **FTS token 匹配**：`unicode61` 不匹配任意子串（例如 `AI` 不匹配 `BRAID`）；中文按 token 匹配。
@@ -421,7 +429,7 @@ Host 只注册**同源 GET**，客户端从渲染进程 `fetch` 相对路径（�
 12. **跨站围栏不是用户授权**：`rejectCrossSite` 只拒绝 `Sec-Fetch-Site: cross-site` 与 Origin/Host 不一致；同用户的其他本机进程仍可访问 loopback 路由。
 13. **UI 文案仍是内置中文**：`locale/*.json` 已补齐 `meta` 与 `ui` 中英词条，但客户端尚未接入 `locale` 服务。
 14. **未提供插件图标**：`plugin_manager` 使用默认 artwork。
-15. **已在真实宿主验证，但仍受宿主实现影响**：0.7.6 在桌面端 DSH 0.3.0-rc.1 上跑过轨道快路径、慢路径、折叠内容展开、长会话（上百轮）与 6 组真实跳转问题；仍依赖上面列出的 DOM 契约，宿主改渲染时先跑 `scripts/check-dsh-contract.mjs`。
+15. **已在真实宿主验证，但仍受宿主实现影响**：0.7.6 在桌面端 DSH 0.3.0-rc.1 上跑过轨道快路径、慢路径、折叠内容展开、长会话（上百轮）与 6 组真实跳转问题；0.7.7 在 DSH 0.3.0-rc.4 上完成了 Host 离线回归与 DOM 契约检查，但尚未做真实浏览器点击回归。仍依赖上面列出的 DOM 契约，宿主改渲染时先跑 `scripts/check-dsh-contract.mjs`。
 16. **自动展开会改你的界面状态**：命中在折叠的过程分组里时，插件会替你点开那一轮的分组（否则那一段永远不可见）。`对话` 范围已经排除了中间步骤，只有 `全部 + 工具` 才会遇到这种情况。
 17. **`对话` 范围以「每轮最终回答」为准**：live 会话进行中，最后一个 step 的 `assistant/message` 会被当成最终回答；后续 step 出现后，某条命中可能从 `对话` 结果里消失（`全部 + 工具` 里仍在）。
 18. **`对话` 范围的判定依赖轮次边界**：老日志若没有 `turn/start` 事件，插件不做「最终回答」过滤（避免把整轮的命中全删掉）。
@@ -444,7 +452,7 @@ node scripts/prepack-check.mjs
 node scripts/check-dsh-contract.mjs   # 需要本机装有 DSH，否则自动跳过
 ```
 
-当前结果：`check.mjs` **528 项通过，0 项失败**；`prepack-check.mjs` **全部检查通过**；`check-dsh-contract.mjs` **7/7**（纯本地假 ctx / 假 DOM / 假虚轨道，无网络；契约检查需要本机装 DSH，没装会自动跳过）。
+当前结果（0.7.7 / DSH 0.3.0-rc.4）：`check.mjs` **533 项通过，0 项失败**；`prepack-check.mjs` **全部检查通过**；`check-dsh-contract.mjs` **7/7**（纯本地假 ctx / 假 DOM / 假虚轨道，无网络；契约检查需要本机装 DSH，没装会自动跳过）。
 
 ### DSH 契约检查
 

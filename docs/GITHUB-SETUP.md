@@ -38,8 +38,8 @@ cordis
 
 ## 6. Release
 
-- Tag：`v0.7.6`（当前最新；历史 tag 依次为 `v0.7.5`、`v0.7.4`）
-- 标题：`v0.7.6 — 适配 DSH 0.3.0-rc.1，跳转落点/去重/范围/highlight 修正`
+- Tag：`v0.7.7`（当前最新；历史 tag 依次为 `v0.7.6`、`v0.7.5`、`v0.7.4`）
+- 标题：`v0.7.7 — DSH 0.3.0-rc.4 投影 API 兼容修复（冷会话 updatedAt）`
 - 正文直接粘 `CHANGELOG.md` 里对应小节的条目
 
 ## 7. 发布到 npm
@@ -62,7 +62,7 @@ npm publish --access public --registry=https://registry.npmjs.org
 发版前本地必过：
 
 ```powershell
-node scripts/check.mjs          # 442 项
+node scripts/check.mjs          # 533 项
 node scripts/prepack-check.mjs  # 清单与契约
 node scripts/check-dsh-contract.mjs  # 需要本机装有 DSH
 ```

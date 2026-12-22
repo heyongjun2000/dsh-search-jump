@@ -18,7 +18,7 @@
 cd <仓库>\dsh-search-jump
 
 # 同步 package.json / lib/index.js(PLUGIN_VERSION) / scripts/check.mjs 里的版本号
-node scripts/check.mjs           # 443 项自检
+node scripts/check.mjs           # 533 项自检
 node scripts/prepack-check.mjs   # 发布前清单
 node scripts/check-dsh-contract.mjs   # 依赖 DOM 契约（需本机装 DSH）
 ```
@@ -131,4 +131,4 @@ https://gcore.jsdelivr.net/gh/heyongjun2000/dsh-search-jump@<commit>/market/inde
 ## 8. 版本兼容范围
 
 `package.json` 的 `engines.dsh` 决定 DSH 插件管理器是否允许安装。
-当前为 `>=0.2.2-rc.1 <0.4.0-0`（0.7.6 起放宽到 0.3.x）；DSH 大版本升级后需要放宽上限并重发，否则用户会被判不兼容。
+当前为 `>=0.2.2-rc.1 <0.4.0-0`（0.7.6 起放宽到 0.3.x）；0.7.7 保持该范围并修复 DSH 0.3.0-rc.4 的投影读取。DSH 大版本升级后需要放宽上限并重发，否则用户会被判不兼容。

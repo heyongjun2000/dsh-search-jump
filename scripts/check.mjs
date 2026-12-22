@@ -117,6 +117,9 @@ async function runHostChecks () {
     liveSessions: new Set(),
     archived: new Set(),
     calls: { sessions: [], events: [], titles: [], lists: 0, reads: 0 },
+    // DSH 0.3.0-rc.4 的投影读取接口；hot=live Session，cache=冷会话零 I/O。
+    projectionReads: { hot: [], cache: [], legacyHot: 0, legacyCache: 0 },
+    legacyProjectionApi: false,
     failSearchSessions: false,
     failEventSessions: new Set(),
     ignoreEventLimit: false,
@@ -126,6 +129,14 @@ async function runHostChecks () {
 
   const routes = []
   const effects = []
+
+  function projectionBlock (id) {
+    return {
+      values: {
+        sessionListMetadata: { lastPromptAt: state.updatedAt[id] ?? 0 },
+      },
+    }
+  }
 
   const fakeCtx = {
     effect (fn) {
@@ -151,25 +162,39 @@ async function runHostChecks () {
         }
       }
       if (name === 'sessionProjections') {
+        if (state.legacyProjectionApi) {
+          return {
+            snapshot (session) {
+              state.projectionReads.legacyHot += 1
+              return projectionBlock(session.id)
+            },
+          }
+        }
         return {
-          snapshot (session) {
-            return {
-              values: {
-                sessionListMetadata: { lastPromptAt: state.updatedAt[session.id] ?? 0 },
-              },
-            }
+          getProjections (session, keys) {
+            state.projectionReads.hot.push({ id: session.id, keys: [...(keys ?? [])] })
+            return projectionBlock(session.id)
+          },
+          getProjectionsFromCache (header, keys) {
+            state.projectionReads.cache.push({ id: header.id, keys: [...(keys ?? [])] })
+            return projectionBlock(header.id)
           },
         }
       }
       if (name === 'sessionProjectionCache') {
         return {
-          cachedSnapshot (header) {
-            return {
-              values: {
-                sessionListMetadata: { lastPromptAt: state.updatedAt[header.id] ?? 0 },
-              },
-            }
-          },
+          // rc.4 的真实形状：只有调用方不应再依赖的 checkpoint 写入面，没有 cachedSnapshot。
+          checkpointRowsFor () { return undefined },
+          checkpointRowsForHeader () { return undefined },
+          ...(state.legacyProjectionApi
+            ? {
+                cachedSnapshot (header) {
+                  state.projectionReads.legacyCache += 1
+                  return projectionBlock(header.id)
+                },
+              }
+            : {}
+          ),
         }
       }
       return undefined
@@ -266,6 +291,7 @@ async function runHostChecks () {
 
   function resetCalls () {
     state.calls = { sessions: [], events: [], titles: [], lists: 0, reads: 0 }
+    state.projectionReads = { hot: [], cache: [], legacyHot: 0, legacyCache: 0 }
   }
 
   function setDialogScenario () {
@@ -887,6 +913,39 @@ async function runHostChecks () {
     titleIds.join(',') === 't-b,t-c,t-d,t-a,t-e',
     '标题范围分页顺序沿用 updatedAt 倒序',
   )
+  const hotReadIds = new Set(state.projectionReads.hot.map((read) => read.id))
+  const coldReadIds = new Set(state.projectionReads.cache.map((read) => read.id))
+  check(
+    hotReadIds.has('t-b') && hotReadIds.has('t-c') && hotReadIds.size === 2,
+    'rc.4 live 会话走 getProjections 热读',
+  )
+  check(
+    ['t-a', 't-d', 't-e'].every((id) => coldReadIds.has(id)) && coldReadIds.size === 3,
+    'rc.4 冷会话走 getProjectionsFromCache（cachedSnapshot 已删除）',
+  )
+  check(
+    [...state.projectionReads.hot, ...state.projectionReads.cache]
+      .every((read) => read.keys.length === 1 && read.keys[0] === 'sessionListMetadata'),
+    '两种读取都只请求 sessionListMetadata',
+  )
+
+  // —— 旧宿主兼容回退：方案支持范围内仍保留 snapshot / cachedSnapshot ——
+  setTimeScenario()
+  state.legacyProjectionApi = true
+  host.__test.clearCaches()
+  resetCalls()
+  const legacyTitle = await call('/search-jump/api/search?view=grouped&q=time&scope=title&pageSize=2&scanLimit=10')
+  check(
+    legacyTitle.json?.groups?.map((group) => group.sessionId).join(',') === 't-b,t-c',
+    '旧投影接口回退仍按 updatedAt 倒序',
+  )
+  check(
+    state.projectionReads.legacyHot > 0 && state.projectionReads.legacyCache > 0 &&
+      state.projectionReads.hot.length === 0 && state.projectionReads.cache.length === 0,
+    '旧宿主只走 snapshot / cachedSnapshot 兼容回退',
+  )
+  state.legacyProjectionApi = false
+  resetCalls()
 
   // —— 默认值与参数夹取 ——
   const clamp = await call('/search-jump/api/search?view=grouped&q=alpha&pageSize=999&scanLimit=999&perSession=99&maxEvents=999999')
@@ -1549,7 +1608,7 @@ async function runHostChecks () {
   section('Host · health / 跨站防护')
   const health = await call('/search-jump/api/health')
   check(health.json?.ok === true && health.json?.service === 'dsh-search-jump', 'health 可用')
-  check(health.json?.version === '0.7.6', 'health 版本 = 0.7.6')
+  check(health.json?.version === '0.7.7', 'health 版本 = 0.7.7')
   check(health.json?.defaultSort === 'time', 'health defaultSort=time')
   check(
     health.json?.defaultPageSize === 25 && health.json?.defaultPerSession === 20,
@@ -2917,7 +2976,7 @@ async function main () {
   section('Package')
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
   check(pkg.name === 'dsh-search-jump', 'package name = dsh-search-jump')
-  check(pkg.version === '0.7.6', 'package version = 0.7.6')
+  check(pkg.version === '0.7.7', 'package version = 0.7.7')
   check(pkg.type === 'module', 'package type = module')
   check(pkg.license === 'MIT', 'package license = MIT')
   check(pkg.main === './lib/index.js', 'package main 指向 lib/index.js')
