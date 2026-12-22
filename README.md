@@ -16,7 +16,7 @@
 
 - **2026-12-22：DSH 0.3.0-rc.4 兼容性维护。** rc.4 已删除 `sessionProjectionCache.cachedSnapshot`；0.7.7 把 live 会话改读 `sessionProjections.getProjections`，把冷会话改读 `getProjectionsFromCache`，修复历史会话的 `updatedAt` 退化为 `createdAt`、时间序与修订指纹失真。旧接口只保留作旧宿主兼容回退。
 - **验证范围**：在 DSH 0.3.0-rc.4 上，Host 离线自检 **533/533**、发布前检查、DOM 契约 **7/7** 均通过。0.7.7 尚未做真实浏览器点击回归；真实 UI 的完整验证基线仍是 0.7.6 在 DSH 0.3.0-rc.1 上的实测。详见 [CHANGELOG](CHANGELOG.md) 与 [已知限制](#已知限制--待实测)。
-- **获取 0.7.7**：本仓库 `main` 与 `v0.7.7` tag 已包含修复，可从 GitHub 源码或本地目录安装。**npm 已发布版本和本仓库的插件市场索引此时仍为 0.7.6**；完成 npm 发布与索引更新前，插件市场 / npm 安装拿到的是 0.7.6，不含本次 rc.4 投影修复。
+- **获取 0.7.7**：已发布到 npm（`latest`）并更新本仓库插件市场索引；本仓库 `main` 与 `v0.7.7` tag 也包含修复。若镜像或 CDN 尚未同步，可用官方源安装，或从 GitHub 源码 / 本地目录安装。
 
 ## 和网页版比
 
@@ -74,7 +74,7 @@
 
 ### 方式一：插件市场（推荐）
 
-> 注意：截至 2026-12-22，这里的市场索引与 npm 仍指向 0.7.6。要立即获得 0.7.7 的 DSH 0.3.0-rc.4 修复，请从 GitHub `main` / `v0.7.7` 的源码或本地目录安装；npm 与索引发布后再切回此方式。
+> 2026-12-22：市场索引与 npm 的 `latest` 为 **0.7.7**（含 DSH 0.3.0-rc.4 投影修复）。若国内镜像或 jsDelivr CDN 尚未同步、仍返回 0.7.6，可直接指定官方 registry：`npm i -g dsh-search-jump@0.7.7 --registry=https://registry.npmjs.org`，或从 GitHub `main` / `v0.7.7` 源码、本地目录安装。
 
 1. 打开 **插件** → 切到 **发现** 标签页
 2. 点 **添加索引源**，填入：
