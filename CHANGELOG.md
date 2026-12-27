@@ -2,6 +2,16 @@
 
 本文件记录 dsh-search-jump 的对外变更。写法遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.7.8] - 2026-12-27
+
+### Changed
+
+- **适配 DSH 0.4.0-rc.1**：`engines.dsh` 从 `>=0.2.2-rc.1 <0.4.0-0` 放宽到 `>=0.2.2-rc.1 <0.5.0-0`。0.4.0-rc.1 的版本门会跳过旧范围下的整个 bundle；放宽后 `search-jump` 行恢复加载。纯属陈旧声明，没有发现需要改动的接口：
+  - Host 运行中的 `sessionQuery` 仍提供 `readSession` / `readTitleSnapshots` / `searchSessions` / `searchEvents` / `listSessions`，`sessionProjections.getProjections` / `getProjectionsFromCache` 也仍在；旧 `snapshot` / `cachedSnapshot` 继续只作旧宿主回退；
+  - Client 的 `uiWorkspace.openSession` 签名不变，`slots` 注入的 `sidebar.panellist` / `main` / `shell.overlay` 仍可注册；
+  - `scripts/check-dsh-contract.mjs` 在 0.4.0-rc.1 安装包上 **7/7** 通过（滚动容器、会话根节点、消息行、轨道刻度、跳转/加载文案）。
+- 本次除版本号、`engines.dsh` 声明、测试期望和文档外没有改运行逻辑。0.4.0-rc.1 上 `check.mjs` **533 项通过，0 项失败**，`prepack-check.mjs` 全部检查通过；插件重载后 `search-jump` 行 active。完整真实浏览器点击回归的历史基线仍是 0.7.6 在 DSH 0.3.0-rc.1 上的实测，0.7.8 尚未在浏览器里做真实查询与点击回归。
+
 ## [0.7.7] - 2026-12-22
 
 ### Fixed
